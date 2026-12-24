@@ -101,7 +101,7 @@ class LLMClient:
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         """
-        文本转向量，给 ChromaDB 做语义检索用。
+        文本转向量，给 Milvus 做语义检索用。
 
         批量是一次性发所有文本。部分厂商对单次条数有限制（如通义千问一次最多 25 条），
         所以这里按 10 条一批切分，牺牲一点速度换稳定。

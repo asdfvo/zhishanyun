@@ -1,12 +1,27 @@
 """
-向量存储与检索（ChromaDB 主路径 + 关键词检索降级路径）。
+向量存储与检索（Milvus 主路径 + 关键词检索降级路径）。
 
 为什么要有两条路径：
-向量检索需要 embedding 模型（要 API Key、要联网、要花钱）。
-如果只有一条路，没配 Key 的人一启动系统，AI 对话就废了。
-所以这里做了自动降级：有 embedding Key 走语义检索，
-没有就退化成「中文 bigram 关键词打分」，虽然不懂同义词，但基本能命中主题词，
-保证系统任何情况下都能用。
+向量检索需要两样东西 —— 一个 Milvus 服务（存向量）、一个 embedding 模型（算向量）。
+缺任何一个（没起 Docker、没配 EMBEDDING_API_KEY、断网、欠费），
+如果只有一条路，系统一启动 AI 对话就废了。
+所以这里做了自动降级：
+    Milvus 可用 + 有 embedding Key  -> 走 Milvus 语义检索（HNSW + COSINE）
+    否则                            -> 退化成「中文 bigram 关键词打分」，
+                                      虽然不懂同义词，但基本能命中主题词，
+                                      保证系统任何情况下都能用。
+
+Milvus 接入方式（pymilvus 的 MilvusClient 高层封装，不用手写 ORM schema）：
+    MILVUS_URI=http://127.0.0.1:19530   -> 连 Milvus Standalone（Docker / 服务器）
+    MILVUS_URI=./data/milvus.db         -> Milvus Lite 嵌入式本地文件（Linux/macOS）
+
+集合（collection）结构：
+    id        VARCHAR 主键（chunk 唯一 id，如 "hypertension_1_c0"）
+    embedding FLOAT_VECTOR(1024) 向量，度量方式 COSINE
+    content   VARCHAR 原文片段
+    title     VARCHAR 来源知识条目标题（引用展示用）
+    category  VARCHAR 知识分类（支持按病症过滤检索）
+    doc_id    VARCHAR 原始知识条目 id
 """
 
 from __future__ import annotations
@@ -165,58 +180,75 @@ def _intent_category(query: str) -> str | None:
 
 class NutritionVectorStore:
     """
-    知识库存储器。对外只暴露三个方法：ensure_indexed / search / stats。
+    Milvus 向量库封装（主路径）+ 关键词检索（降级路径）。
+
+    对外只暴露三个方法：ensure_indexed / search / stats。
+    为什么要包一层而不是在业务代码里直接调 pymilvus：
+    业务层（rag.py / nodes.py）只关心"给我相关知识点"，不关心底层是 Milvus 还是别的；
+    将来换 Qdrant / pgvector 只动这个文件，Agent 流程一行不用改。
     """
 
     def __init__(self) -> None:
-        self._client: Any = None
-        self._collection: Any = None
-        # 内存里保留一份原文，关键词检索和引用展示都用它
-        self._chunks: list[dict] = []
-        self._init_error: str | None = None
+        self._client: Any = None        # pymilvus.MilvusClient 实例（连上后缓存复用）
+        self._ready: bool = False        # 是否已完成集合创建/索引，向量检索是否可用
+        self._chunks: list[dict] = []    # 内存里保留切块原文：关键词检索和引用展示都用它
+        self._init_error: str | None = None   # 降级原因，stats() 会把它带回前端方便排查
 
     # ---------- 初始化 ----------
 
-    def _lazy_init(self) -> None:
-        """延迟初始化 ChromaDB —— 只有真正配置了 embedding 才去加载它。"""
-        if self._collection is not None or self._init_error:
+    def _connect(self) -> None:
+        """
+        延迟连接 Milvus 客户端。
+
+        为什么要延迟 + 快速失败：
+        没配 embedding 时根本用不上 Milvus，提前去连只会每次启动白等超时；
+        配了但 Milvus 没起时，timeout 设小一点（默认 5s），快点失败降级成关键词检索。
+        """
+        if self._client is not None or self._init_error:
             return
         if not settings.embedding_enabled:
             self._init_error = "未配置 EMBEDDING_API_KEY，使用关键词检索"
             return
         try:
-            import chromadb
-            from chromadb.config import Settings as ChromaSettings
+            # 延迟 import：没装 pymilvus 的环境也能跑关键词模式，不会 import 就崩
+            from pymilvus import MilvusClient
 
-            self._client = chromadb.PersistentClient(
-                path=settings.CHROMA_PERSIST_DIR,
-                settings=ChromaSettings(anonymized_telemetry=False),
-            )
-            self._collection = self._client.get_or_create_collection(
-                name=settings.CHROMA_COLLECTION_NAME,
-                # cosine 距离比 L2 更适合文本语义相似度
-                metadata={"hnsw:space": "cosine"},
-            )
+            kwargs: dict[str, Any] = {
+                "uri": settings.MILVUS_URI,
+                "timeout": settings.MILVUS_TIMEOUT,
+            }
+            # token 为空时不传，避免部分 Milvus 版本把空 token 当成开启鉴权
+            if settings.MILVUS_TOKEN.strip():
+                kwargs["token"] = settings.MILVUS_TOKEN.strip()
+            self._client = MilvusClient(**kwargs)
         except Exception as e:
-            # Chroma 启动失败不能打死整个应用，退回关键词检索
-            self._init_error = f"ChromaDB 初始化失败（{e}），降级为关键词检索"
-            self._collection = None
+            self._client = None
+            self._init_error = f"Milvus 连接失败（{type(e).__name__}: {e}），降级为关键词检索"
+
+    def _has_collection(self) -> bool:
+        """集合是否已存在。单独包一层是为了把 pymilvus 的异常挡在这里，不影响主流程。"""
+        if self._client is None:
+            return False
+        try:
+            return bool(self._client.has_collection(settings.MILVUS_COLLECTION_NAME))
+        except Exception:
+            return False
 
     @property
     def mode(self) -> str:
-        """当前检索模式，前端会显示这个，方便排查问题。"""
-        self._lazy_init()
-        return "vector" if self._collection is not None else "keyword"
+        """当前检索模式：vector（Milvus 语义检索）/ keyword（关键词降级）。前端系统信息会显示。"""
+        self._connect()
+        return "vector" if (self._client is not None and (self._ready or self._has_collection())) else "keyword"
 
     # ---------- 灌库 ----------
 
     async def ensure_indexed(self, docs: list[dict]) -> dict:
         """
-        把知识条目切块后写入向量库。已索引过就跳过（幂等）。
+        把知识条目切块后写入 Milvus。已索引过就跳过（幂等）。
 
         幂等为什么重要：这个方法在应用启动时会被调用，
-        如果每次启动都重新灌一遍，几百次重启后库里会有几百份重复数据，检索结果全是重复项。
-        所以先看 collection 里已有的条数，够数就不动。
+        如果每次启动都重新灌一遍，几百次重启后库里会有几百份重复数据。
+        所以先看集合里已有的条数，够了就不动；不够就整批 upsert（按 id 覆盖，不会重复）。
         """
         # 先在内存里准备好切块结果 —— 关键词模式直接用它，向量模式也要用它的元数据
         self._chunks = []
@@ -231,43 +263,73 @@ class NutritionVectorStore:
                     "content": piece,
                 })
 
-        self._lazy_init()
-        if self._collection is None:
+        self._connect()
+        if self._client is None:
             return {
                 "mode": "keyword",
+                "backend": "keyword",
                 "chunks": len(self._chunks),
                 "message": self._init_error or "关键词模式",
             }
 
+        name = settings.MILVUS_COLLECTION_NAME
         try:
-            existing = self._collection.count()
-            if existing >= len(self._chunks):
-                return {"mode": "vector", "chunks": existing, "message": "已索引，跳过"}
+            # ---- 已索引过就跳过（幂等）----
+            if self._has_collection():
+                stats = self._client.get_collection_stats(name)
+                existing = int(stats.get("row_count", 0))
+                if existing >= len(self._chunks):
+                    self._ready = True
+                    return {"mode": "vector", "backend": "milvus", "chunks": existing, "message": "已索引，跳过"}
 
-            # 向量化：把全部 chunk 的正文批量转成向量
+            # ---- 批量算 embedding（一次请求算完所有切块）----
             texts = [c["content"] for c in self._chunks]
             embeddings = await llm_client.embed(texts)
+            # 维度从实际向量里取，和 .env 里的 MILVUS_DIM 不一致时以实际为准，避免建表维度错
+            dim = len(embeddings[0]) if embeddings else settings.MILVUS_DIM
 
-            # 分批写入。Chroma 一次写太多会内存飙升，500 条一批比较稳
-            batch = 100
-            for i in range(0, len(self._chunks), batch):
-                part = self._chunks[i:i + batch]
-                self._collection.upsert(
-                    ids=[c["id"] for c in part],
-                    documents=[c["content"] for c in part],
-                    embeddings=embeddings[i:i + batch],
-                    metadatas=[
-                        {"title": c["title"], "category": c["category"], "doc_id": c["doc_id"]}
-                        for c in part
-                    ],
+            # ---- 集合不存在就按向量维度创建（COSINE 相似度，适合文本语义）----
+            if not self._has_collection():
+                self._client.create_collection(
+                    collection_name=name,
+                    dimension=dim,
+                    primary_field_name="id",
+                    id_type="string",
+                    max_length=128,
+                    vector_field_name="embedding",
+                    metric_type="COSINE",
+                    auto_id=False,
                 )
-            return {"mode": "vector", "chunks": len(self._chunks), "message": "索引完成"}
+
+            # ---- 分批 upsert 写入。Milvus 单次请求体别太大，200 条一批稳妥 ----
+            rows = [
+                {
+                    "id": c["id"],
+                    "embedding": embeddings[i],
+                    "content": c["content"],
+                    "title": c["title"],
+                    "category": c["category"],
+                    "doc_id": c["doc_id"],
+                }
+                for i, c in enumerate(self._chunks)
+            ]
+            batch = 200
+            for i in range(0, len(rows), batch):
+                self._client.upsert(collection_name=name, data=rows[i:i + batch])
+
+            self._ready = True
+            return {"mode": "vector", "backend": "milvus", "chunks": len(self._chunks), "message": "索引完成"}
 
         except LLMError as e:
             # embedding 接口挂了（欠费/限流/网络），自动退回关键词模式，不让系统瘫痪
             self._init_error = f"Embedding 失败（{e}），降级为关键词检索"
-            self._collection = None
-            return {"mode": "keyword", "chunks": len(self._chunks), "message": self._init_error}
+            self._ready = False
+            return {"mode": "keyword", "backend": "keyword", "chunks": len(self._chunks), "message": self._init_error}
+        except Exception as e:
+            # Milvus 建表/写入失败同样不能打死整个应用
+            self._init_error = f"Milvus 写入失败（{type(e).__name__}: {e}），降级为关键词检索"
+            self._ready = False
+            return {"mode": "keyword", "backend": "keyword", "chunks": len(self._chunks), "message": self._init_error}
 
     # ---------- 检索 ----------
 
@@ -288,42 +350,53 @@ class NutritionVectorStore:
             return []
 
         top_k = top_k or settings.TOP_K
-        self._lazy_init()
+        self._connect()
 
-        # ---- 路径 A：向量语义检索 ----
-        if self._collection is not None:
+        # ---- 路径 A：Milvus 向量语义检索 ----
+        if self._client is not None and (self._ready or self._has_collection()):
             try:
+                # 1) 把查询句也转成同维度向量
                 qvec = (await llm_client.embed([query]))[0]
-                where = {"category": category} if category else None
-                res = self._collection.query(
-                    query_embeddings=[qvec],
-                    n_results=min(top_k * 2, 20),
-                    where=where,
-                    include=["documents", "metadatas", "distances"],
+
+                # 2) 分类过滤用 Milvus 标量过滤表达式（类似 SQL 的 WHERE）
+                expr = ""
+                if category:
+                    safe = category.replace("\\", "\\\\").replace('"', '\\"')
+                    expr = f'category == "{safe}"'
+
+                # 3) 向量检索：limit 取 top_k 的 2 倍，后面再按阈值/分数筛一遍
+                hits = self._client.search(
+                    collection_name=settings.MILVUS_COLLECTION_NAME,
+                    data=[qvec],
+                    anns_field="embedding",
+                    limit=min(top_k * 2, 20),
+                    filter=expr,
+                    output_fields=["content", "title", "category"],
                 )
+
                 out = []
-                docs = (res.get("documents") or [[]])[0]
-                metas = (res.get("metadatas") or [[]])[0]
-                dists = (res.get("distances") or [[]])[0]
-                for i, doc in enumerate(docs):
-                    # cosine 距离越小越像，转成 0~1 的相似度更直观
-                    score = 1 - (dists[i] if i < len(dists) else 1)
+                # hits 结构是 List[List[dict]]：外层是每条查询，内层是命中项
+                for hit in (hits[0] if hits else []):
+                    entity = hit.get("entity") or {}
+                    content = entity.get("content") or hit.get("content") or ""
+                    # COSINE 度量下 Milvus 返回的就是相似度（越大越像），不需要再做距离到相似度的换算
+                    score = float(hit.get("distance", 0.0))
                     if score < settings.RAG_SCORE_THRESHOLD:
                         continue    # 太不相关就丢掉，宁缺毋滥
-                    meta = metas[i] if i < len(metas) else {}
                     out.append({
-                        "content": doc,
-                        "title": meta.get("title", ""),
-                        "category": meta.get("category", ""),
-                        "score": round(float(score), 3),
+                        "content": content,
+                        "title": entity.get("title", ""),
+                        "category": entity.get("category", ""),
+                        "score": round(score, 3),
                     })
+                out.sort(key=lambda x: x["score"], reverse=True)
                 if out:
                     return out[:top_k]
                 # 向量检索没命中就继续走关键词兜底，不要直接返回空
             except Exception:
                 pass  # 静默降级，下面会走关键词
 
-        # ---- 路径 B：关键词检索 ----
+        # ---- 路径 B：关键词检索（降级） ----
         qgrams = Counter(_bigrams(query))
         if not qgrams:
             return []
@@ -362,11 +435,13 @@ class NutritionVectorStore:
 
     def stats(self) -> dict:
         """返回知识库状态，给前端"系统信息"面板用。"""
-        self._lazy_init()
+        self._connect()
+        vec = self._client is not None and (self._ready or self._has_collection())
         return {
-            "mode": "vector" if self._collection is not None else "keyword",
+            "mode": "vector" if vec else "keyword",
+            "backend": "milvus" if vec else "keyword",
             "chunks": len(self._chunks),
-            "note": self._init_error or "正常",
+            "note": self._init_error or ("Milvus 向量检索正常" if vec else "关键词检索正常"),
         }
 
 

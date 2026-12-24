@@ -18,7 +18,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # __file__ 是 backend/core/config.py
 #   .parent        -> backend/core
 #   .parent.parent -> backend
-# 拿到 backend 的绝对路径，后面拼 .env、拼 ChromaDB 数据目录都基于它，
+# 拿到 backend 的绝对路径，后面拼 .env、拼 Milvus Lite 本地数据文件路径都基于它，
 # 这样不管从哪个目录启动 uvicorn，路径都是对的（避免相对路径踩坑）
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -57,9 +57,16 @@ class Settings(BaseSettings):
     EMBEDDING_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     EMBEDDING_MODEL: str = "text-embedding-v3"
 
-    # ---------- 向量库（ChromaDB）----------
-    CHROMA_PERSIST_DIR: str = str(BASE_DIR / "data" / "chroma")
-    CHROMA_COLLECTION_NAME: str = "nutrition_knowledge"
+    # ---------- 向量库（Milvus）----------
+    # 两种连接方式，按环境选一种：
+    #   1) Milvus Standalone（Docker / 服务器，推荐）：MILVUS_URI=http://127.0.0.1:19530
+    #   2) Milvus Lite（嵌入式本地文件，Linux/macOS 可用）：MILVUS_URI=./data/milvus.db
+    # 连不上或没配 EMBEDDING_API_KEY 时自动降级为关键词检索，不会阻塞启动
+    MILVUS_URI: str = "http://127.0.0.1:19530"
+    MILVUS_TOKEN: str = ""            # 开启鉴权时填 user:password 或 API Token，未开启留空
+    MILVUS_COLLECTION_NAME: str = "nutrition_knowledge"
+    MILVUS_DIM: int = 1024            # 向量维度，需与 EMBEDDING_MODEL 输出一致（text-embedding-v3 默认 1024）
+    MILVUS_TIMEOUT: float = 5.0       # 连接/请求超时（秒），连不上时快速失败降级，避免卡启动
 
     # ---------- RAG 检索参数 ----------
     CHUNK_SIZE: int = 400          # 每段知识切多长（字符），太大检索不准，太小丢上下文

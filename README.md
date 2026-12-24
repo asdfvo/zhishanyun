@@ -507,7 +507,7 @@ python -m uvicorn backend.main:app --reload --port 8000
   智膳云 v2.0.0
 ============================================================
   [OK] 数据库就绪 (127.0.0.1:3306/ai_nutritionist)
-  [OK] 知识库 29 个文本块，模式：关键词检索
+  [OK] 知识库 29 个文本块，模式：关键词检索   # 配好 Milvus + EMBEDDING_API_KEY 后为：向量语义检索（Milvus）
   [--] 未配置 LLM_API_KEY，使用内置营养规则引擎生成
   文档地址 http://127.0.0.1:8000/docs
 ============================================================
@@ -588,7 +588,26 @@ LLM_MODEL=qwen-plus
 本地 RapidOCR（离线）+ PDF 文字层抽取 + 规则正则提取指标，配置了 Key 后还会用大模型兜底补全；
 文件只在服务端内存中处理、不保存原文件，识别后自动入库并复用同一套规则引擎给出分析。
 
-向量检索同理：填 `EMBEDDING_API_KEY` 后走 ChromaDB 语义检索，不填则降级为中文 bigram + 领域词加权的关键词检索。
+向量检索同理：填 `EMBEDDING_API_KEY` **并且** Milvus 服务可连时走 **Milvus 语义检索**（集合 `nutrition_knowledge`，COSINE 相似度 + `category` 标量过滤）；两者缺任意一个就自动降级为中文 bigram + 领域词加权的关键词检索，系统照常可用。
+
+### Milvus 向量库配置
+
+```bash
+# 1) 启动 Milvus Standalone（etcd + MinIO + Milvus，首次拉镜像约 1~2 分钟）
+docker compose -f deploy/milvus/docker-compose.yml up -d
+
+# 2) 在 backend/.env 中确认连接地址（默认即本机 19530，无需改动）
+MILVUS_URI=http://127.0.0.1:19530
+MILVUS_COLLECTION_NAME=nutrition_knowledge
+# 开启了鉴权时再填 token（user:password 或 API Token）
+MILVUS_TOKEN=
+
+# 3) 填上 EMBEDDING_API_KEY 后重启后端，启动日志会显示：
+#    [OK] 知识库 29 个文本块，模式：向量语义检索（Milvus）
+```
+
+也可以不用 Docker：在 Linux/macOS 上安装 `pip install "pymilvus[milvus_lite]"`，把 `MILVUS_URI` 改成 `./data/milvus.db` 即用 Milvus Lite 嵌入式本地文件。
+代码入口在 `backend/core/vector_store.py`：`ensure_indexed` 负责切块 + 批量 embedding + 建集合/upsert（幂等），`search` 负责查询向量 + `category == "..."` 过滤 + COSINE 阈值筛选。
 
 ---
 
@@ -662,7 +681,7 @@ prompt 里写了"少盐"，模型照样能给你一份咸菜炒腊肉。所以�
 | 后端 | FastAPI | HTTP 接口、SSE 流式 |
 | ORM | SQLAlchemy 2.0 | 数据模型 |
 | 数据库 | MySQL 8.0 / SQLite | 业务数据 |
-| 检索 | ChromaDB + 关键词检索 | RAG 双路 |
+| 检索 | **Milvus** + 关键词检索 | RAG 双路（向量语义 / 降级关键词） |
 | 大模型 | OpenAI 兼容协议 | 通义千问 / DeepSeek / 本地模型 |
 | 前端 | Vue 3 + TypeScript | SPA |
 | UI | Element Plus | 组件库 |

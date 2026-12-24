@@ -60,7 +60,8 @@ async def lifespan(app: FastAPI):
     # ---- 2. 知识库 ----
     try:
         stats = await vector_store.ensure_indexed(get_all_docs())
-        mode_cn = "向量语义检索" if stats["mode"] == "vector" else "关键词检索"
+        # 向量模式明确标出后端是 Milvus，方便确认到底连上没
+        mode_cn = "向量语义检索（Milvus）" if stats["mode"] == "vector" else "关键词检索"
         print(f"  [OK] 知识库 {stats['chunks']} 个文本块，模式：{mode_cn}")
         if stats["mode"] != "vector":
             print(f"       （{stats['message']}）")
