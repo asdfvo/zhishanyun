@@ -260,3 +260,23 @@ class ChatMessageOut(BaseModel):
     content: str
     citations: list | None = None
     created_at: datetime | None = None
+
+
+# ============================================================
+# 系统设置（模型配置）
+# ============================================================
+
+class LLMSettingsUpdate(BaseModel):
+    """
+    模型设置更新入参。
+
+    api_key 留空（None / 空串）表示保持服务端已有密钥不变 ——
+    前端拿不到明文密钥，所以"只改模型不改 Key"时必须靠这个语义。
+    想清空密钥要显式传 clear_key=True，避免误提交空值把 Key 弄丢。
+    """
+
+    api_key: str | None = Field(None, max_length=512, description="新的 API Key；留空表示不修改")
+    base_url: str | None = Field(None, max_length=300, description="OpenAI 兼容接口地址")
+    model: str | None = Field(None, max_length=100, description="对话/生成用模型")
+    vision_model: str | None = Field(None, max_length=100, description="图片报告识别用视觉模型")
+    clear_key: bool = Field(False, description="是否清除已保存的 API Key")

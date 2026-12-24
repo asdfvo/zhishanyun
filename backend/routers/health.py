@@ -10,14 +10,20 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
+from datetime import datetime
+from pathlib import Path
 
-from ..core import nutrition_rules
+from fastapi import APIRouter, Depends, File, UploadFile
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+
+from ..core import nutrition_rules, report_parser, settings_manager
+from ..core.config import settings
 from ..core.database import get_db
+from ..core.llm import LLMError
 from ..core.models import HealthReport, TastePreference, User
 from ..core.schemas import HealthReportCreate, HealthReportOut
-from .deps import ok, require_user
+from .deps import fail, ok, require_user
 
 router = APIRouter(prefix="/api/health", tags=["体检报告"])
 
@@ -129,3 +135,148 @@ def delete_report(report_id: int, db: Session = Depends(get_db)):
     db.delete(report)
     db.commit()
     return ok(None, "已删除")
+
+
+# ============================================================
+# 上传体检报告：自动识别指标 → 入库 → 直接出分析
+# ============================================================
+
+# 单个文件大小上限：10MB。体检报告图片/PDF 一般几百 KB，超过这个多半是拍错了或传了大图
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+# 指标字段 → 分析结果里的 risk_flag key（血压和肝功是多字段合并成一个判定项）
+_FIELD_TO_FLAG = {
+    "systolic_bp": "blood_pressure",
+    "diastolic_bp": "blood_pressure",
+    "alt": "liver",
+    "ast": "liver",
+}
+
+
+def _build_analysis(report: HealthReport, user: User) -> dict:
+    """复用首页同一套规则引擎，保证上传后看到的判读和手动录入完全一致。"""
+    report_dict = {
+        c.name: getattr(report, c.name)
+        for c in report.__table__.columns
+        if c.name not in ("id", "user_id", "created_at")
+    }
+    user_dict = {
+        "gender": user.gender,
+        "age": user.age,
+        "height_cm": user.height_cm,
+        "weight_kg": user.weight_kg,
+        "health_goals": user.health_goals or [],
+    }
+    analysis = nutrition_rules.analyze_health(report_dict, user_dict)
+    analysis.pop("strategies", None)
+    return analysis
+
+
+@router.post("/{user_id}/upload", summary="上传体检报告并自动分析")
+async def upload_report(
+    user_id: int,
+    file: UploadFile = File(..., description="体检报告：图片 / PDF / Word / TXT"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    """
+    上传体检报告 → 本地 OCR / PDF 文本抽取 → 规则提取指标（大模型可选兜底）
+    → 自动写入一份新的体检记录 → 立即返回规则引擎分析结果。
+
+    隐私说明：文件内容只在内存中处理，不保存原始文件到磁盘；
+    识别出的指标照常存进数据库（和手动录入一样），方便历史对比。
+    """
+    filename = (file.filename or "").strip()
+    ext = Path(filename).suffix.lower()
+    if ext not in report_parser.SUPPORTED_EXTS:
+        return fail("不支持的文件类型，请上传 PDF、图片（png/jpg/webp/bmp）、Word(docx) 或 TXT")
+
+    content = await file.read()
+    if not content:
+        return fail("文件内容为空，请重新选择文件")
+    if len(content) > MAX_UPLOAD_BYTES:
+        return fail("文件过大（超过 10MB），请压缩后重试")
+
+    # OCR / PDF 解析是同步阻塞操作，丢到线程池里执行，避免卡住整个事件循环
+    try:
+        text, method = await run_in_threadpool(report_parser.extract_text, filename, content)
+    except ValueError as e:
+        return fail(str(e))
+    except Exception as e:
+        return fail(f"文件解析失败：{str(e)[:120]}")
+
+    found = report_parser.parse_indicators(text)
+    warnings: list[str] = []
+    used_llm = False
+
+    # ---- 大模型兜底（仅配置了 Key 时）----
+    if settings.llm_enabled:
+        try:
+            if len(found) < 5 and text.strip():
+                llm_vals = await report_parser.llm_extract_from_text(text)
+                before = len(found)
+                report_parser.merge_llm_values(found, llm_vals)
+                if len(found) > before:
+                    used_llm = True
+            # 图片 + 本地 OCR 一个指标都没认出来：让视觉模型直接看图
+            if not found and ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+                mime = file.content_type or f"image/{'jpeg' if ext in ('.jpg', '.jpeg') else ext[1:]}"
+                llm_vals = await report_parser.llm_extract_from_image(content, mime)
+                report_parser.merge_llm_values(found, llm_vals)
+                if found:
+                    used_llm = True
+                    method = "llm_vision"
+        except LLMError as e:
+            warnings.append("大模型辅助识别失败，已使用本地规则：" + settings_manager.sanitize_text(str(e))[:120])
+
+    if not found:
+        hint = (
+            "未能从报告中识别出体检指标。请上传更清晰的报告图片或文字版 PDF 后重试"
+            if settings.llm_enabled
+            else "未能从报告中识别出体检指标。当前为规则引擎模式（本地 OCR），请上传更清晰的报告图片或文字版 PDF，或在左下角「设置」中配置 API Key 以启用大模型增强识别"
+        )
+        return fail(hint, code=422)
+
+    if used_llm and method != "llm_vision":
+        method = "pdf_text" if method in ("pdf_text", "pdf_ocr") else method
+
+    # ---- 组装并写入一份新的体检报告 ----
+    report_name = (Path(filename).stem or "上传的体检报告")[:100]
+    if report_name.lower() in {"img", "image", "scan", "document"}:
+        report_name = f"{datetime.now().strftime('%Y-%m-%d')} 上传体检报告"
+    method_label = report_parser.METHOD_LABELS.get(method, "自动识别")
+    notes = f"来源：上传文件《{filename}》（{method_label}）"
+
+    report = HealthReport(user_id=user_id, report_name=report_name, notes=notes, **found)
+    db.add(report)
+    db.commit()
+    db.refresh(report)
+
+    analysis = _build_analysis(report, user)
+
+    # 每个识别出的指标带上等级，前端直接按红/黄/绿展示
+    flag_levels: dict[str, str] = {}
+    for f in analysis.get("risk_flags") or []:
+        flag_levels[f.get("key")] = f.get("level", "normal")
+    recognized = []
+    for key in found:
+        meta = report_parser.FIELD_META[key]
+        flag_key = _FIELD_TO_FLAG.get(key, key)
+        recognized.append({
+            "key": key,
+            "label": meta["label"],
+            "value": found[key],
+            "unit": meta["unit"],
+            "level": flag_levels.get(flag_key, "normal"),
+        })
+
+    return ok({
+        "report": HealthReportOut.model_validate(report).model_dump(),
+        "analysis": analysis,
+        "recognized": recognized,
+        "recognized_count": len(recognized),
+        "parse_method": method,
+        "parse_method_label": method_label,
+        "warnings": warnings,
+        "text_preview": (text or "").strip()[:400],
+    }, message=f"已识别 {len(recognized)} 项指标并完成分析")

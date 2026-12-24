@@ -29,7 +29,7 @@ from .core.config import settings
 from .core.database import Base, engine, ensure_database_exists
 from .core.vector_store import vector_store
 from .knowledge_base.docs import get_all_docs
-from .routers import agent, auth, health, meal_plan, preferences
+from .routers import agent, auth, health, meal_plan, preferences, system
 
 
 @asynccontextmanager
@@ -113,6 +113,7 @@ app.include_router(health.router)
 app.include_router(preferences.router)
 app.include_router(meal_plan.router)
 app.include_router(agent.router)
+app.include_router(system.router)
 
 
 @app.get("/", tags=["系统"], summary="服务健康检查")

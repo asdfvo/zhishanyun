@@ -47,6 +47,8 @@ class LLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        model: str | None = None,
+        timeout: float | None = None,
     ) -> str:
         """
         发起一次对话补全，返回纯文本内容。
@@ -64,7 +66,8 @@ class LLMClient:
             "Content-Type": "application/json",
         }
         payload: dict[str, Any] = {
-            "model": self.model,
+            # model 传了就用传的（比如视觉模型 / 测试时用更短的超时），否则用默认对话模型
+            "model": model or self.model,
             "messages": messages,
             "temperature": settings.LLM_TEMPERATURE if temperature is None else temperature,
             "max_tokens": max_tokens or settings.LLM_MAX_TOKENS,
@@ -74,7 +77,7 @@ class LLMClient:
             payload["response_format"] = {"type": "json_object"}
 
         try:
-            async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=timeout or settings.LLM_TIMEOUT) as client:
                 resp = await client.post(url, json=payload, headers=headers)
 
                 # 400 大概率是网关不认 response_format，去掉再试一次
@@ -89,7 +92,7 @@ class LLMClient:
                 return data["choices"][0]["message"]["content"] or ""
 
         except httpx.TimeoutException as e:
-            raise LLMError(f"大模型请求超时（{settings.LLM_TIMEOUT}s），可调小 max_tokens 或换更快的模型") from e
+            raise LLMError(f"大模型请求超时（{timeout or settings.LLM_TIMEOUT}s），可调小 max_tokens 或换更快的模型") from e
         except (KeyError, IndexError, json.JSONDecodeError) as e:
             # 返回体结构不符合 OpenAI 协议，通常是把 base_url 配错了（少了 /v1 之类）
             raise LLMError(f"大模型返回格式异常，请检查 BASE_URL 是否包含 /v1：{e}") from e

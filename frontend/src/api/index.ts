@@ -158,6 +158,13 @@ export const api = {
   latestReport: (userId: number) => http.get(`/health/${userId}/latest`),
   getAnalysis: (userId: number) => http.get(`/health/${userId}/analysis`) as Promise<HealthAnalysis>,
   deleteReport: (reportId: number) => http.delete(`/health/report/${reportId}`),
+  // 上传体检报告：文件走 multipart/form-data，由后端 OCR/解析后自动识别指标并分析。
+  // 不要手动设置 Content-Type，浏览器会自动带上带 boundary 的 multipart 头
+  uploadReport: (userId: number, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return http.post(`/health/${userId}/upload`, fd, { timeout: 180000 }) as Promise<any>
+  },
 
   // ---- 偏好 ----
   getPreferences: (userId: number) => http.get(`/preferences/${userId}`) as Promise<any>,
@@ -209,6 +216,12 @@ export const api = {
 
   // ---- 系统 ----
   systemInfo: () => http.get('/system/info') as Promise<any>,
+  // 读取模型设置：后端只返回 has_key + 掩码 key_masked，永远没有明文 Key
+  getSettings: () => http.get('/system/settings') as Promise<any>,
+  // 保存模型设置：api_key 留空表示不修改原密钥；clear_key=true 才会清空
+  updateSettings: (data: any) => http.put('/system/settings', data) as Promise<any>,
+  // 用已保存的配置发一条最小请求验证连通性
+  testLlm: () => http.post('/system/llm/test') as Promise<any>,
 }
 
 // ============================================================

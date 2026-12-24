@@ -1,7 +1,66 @@
 <template>
   <div class="health-page">
-    <!-- ============ 左：录入表单 ============ -->
-    <div class="card card-pad form-card">
+    <!-- ============ 左：上传 + 录入表单 ============ -->
+    <div class="left-col">
+      <!-- 上传报告：自动识别指标并分析 -->
+      <div class="card card-pad upload-card">
+        <div class="card-title">
+          <span>上传体检报告</span>
+          <span class="sub">图片 / PDF / Word / TXT，单文件 ≤ 10MB</span>
+        </div>
+        <el-upload
+          class="report-upload"
+          drag
+          accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.txt,.md,.csv,.docx"
+          :show-file-list="false"
+          :http-request="handleUpload"
+          :before-upload="beforeUpload"
+          :disabled="uploading"
+        >
+          <div class="up-inner">
+            <el-icon class="up-icon" :class="{ spin: uploading }">
+              <Loading v-if="uploading" />
+              <UploadFilled v-else />
+            </el-icon>
+            <div class="up-title">
+              {{ uploading ? '正在识别报告并分析，请稍候…' : '拖拽体检报告到这里，或点击选择文件' }}
+            </div>
+            <div class="up-sub">
+              自动识别血糖、血脂、血压、尿酸、肝功、血常规等指标，并直接生成健康分析；
+              文件只在服务端内存中处理，不保存原文件
+            </div>
+          </div>
+        </el-upload>
+
+        <div v-if="uploadResult" class="up-result">
+          <div class="up-result-head">
+            <span class="up-tag">识别成功</span>
+            <span class="up-method">{{ uploadResult.parse_method_label }} · 识别 {{ uploadResult.recognized_count }} 项</span>
+            <span class="up-risk" :class="'risk-' + (uploadResult.analysis?.risk_level || 'low')">
+              风险{{ riskText(uploadResult.analysis?.risk_level) }} · 异常 {{ uploadAbnormalCount }} 项
+            </span>
+          </div>
+          <div class="up-chips">
+            <span
+              v-for="it in uploadResult.recognized"
+              :key="it.key"
+              class="up-chip"
+              :class="'chip-' + (it.level || 'normal')"
+            >
+              {{ it.label }} <b>{{ it.value }}</b> {{ it.unit }}
+            </span>
+          </div>
+          <div v-if="uploadResult.warnings?.length" class="up-warn">
+            {{ uploadResult.warnings.join('；') }}
+          </div>
+          <details v-if="uploadResult.text_preview" class="up-raw">
+            <summary>查看识别出的原文片段</summary>
+            <pre>{{ uploadResult.text_preview }}</pre>
+          </details>
+        </div>
+      </div>
+
+      <div class="card card-pad form-card">
       <div class="card-title">
         <span>录入体检报告</span>
         <span class="sub">只填你有的项目，没检测的留空即可</span>
@@ -51,6 +110,7 @@
           </el-button>
         </div>
       </el-form>
+      </div>
     </div>
 
     <!-- ============ 右：历史 + 实时预判 ============ -->
@@ -105,7 +165,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Delete } from '@element-plus/icons-vue'
+import { Delete, UploadFilled, Loading } from '@element-plus/icons-vue'
 import api from '@/api'
 import { useUserStore } from '@/stores/user'
 import { analyzeHealthLocal } from '@/utils/nutritionRules'
@@ -113,6 +173,63 @@ import { analyzeHealthLocal } from '@/utils/nutritionRules'
 const store = useUserStore()
 const saving = ref(false)
 const reports = ref<any[]>([])
+
+// ---- 上传体检报告 ----
+const uploading = ref(false)
+const uploadResult = ref<any>(null)
+
+const uploadAbnormalCount = computed(() => {
+  const flags = uploadResult.value?.analysis?.risk_flags || []
+  return flags.filter((f: any) => f.level !== 'normal').length
+})
+
+function riskText(level?: string) {
+  const m: Record<string, string> = { high: '偏高', medium: '中等', low: '较低' }
+  return m[level || 'low'] || '未知'
+}
+
+// el-upload 的自定义上传钩子：拿到文件后调后端识别接口
+function handleUpload(options: any) {
+  return doUpload(options.file)
+}
+
+function beforeUpload(file: File) {
+  const okExt = /\.(pdf|png|jpe?g|webp|bmp|txt|md|csv|docx)$/i.test(file.name)
+  if (!okExt) {
+    ElMessage.warning('仅支持 PDF、图片（png/jpg/webp/bmp）、Word(docx)、TXT')
+    return false
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    ElMessage.warning('文件超过 10MB，请压缩后重试')
+    return false
+  }
+  return true
+}
+
+async function doUpload(file: File) {
+  if (!store.userId) return
+  uploading.value = true
+  uploadResult.value = null
+  try {
+    const res: any = await api.uploadReport(store.userId, file)
+    // 把识别结果回填到表单，用户能直观看到每个指标，也可以手动改了再保存
+    const r = res.report || {}
+    for (const k of Object.keys(form)) {
+      if (!(k in r)) continue
+      if (k === 'report_name') form[k] = r[k] || '体检报告'
+      else if (k === 'notes') form[k] = r[k] || ''
+      else form[k] = r[k] ?? null
+    }
+    uploadResult.value = res
+    await loadReports()
+    await store.fetchAnalysis()
+    ElMessage.success(`已识别 ${res.recognized_count} 项指标并完成分析`)
+  } catch (e: any) {
+    ElMessage.error(e.message || '报告识别失败')
+  } finally {
+    uploading.value = false
+  }
+}
 
 /**
  * 表单初始值全部为 null 而不是 0。
@@ -290,6 +407,150 @@ onMounted(async () => {
   grid-template-columns: 1.5fr 1fr;
   gap: 16px;
   align-items: start;
+}
+
+.left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* ---------------- 上传报告 ---------------- */
+.report-upload :deep(.el-upload-dragger) {
+  padding: 18px 16px;
+  border: 1.5px dashed #b9d9c8;
+  border-radius: 12px;
+  background: #f7fbf9;
+  transition: border-color .16s, background .16s;
+}
+.report-upload :deep(.el-upload-dragger:hover) {
+  border-color: var(--brand);
+  background: #f0f9f4;
+}
+.up-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.up-icon {
+  font-size: 30px;
+  color: var(--brand);
+  margin-bottom: 2px;
+}
+.up-icon.spin {
+  animation: up-spin 1s linear infinite;
+}
+@keyframes up-spin {
+  to { transform: rotate(360deg); }
+}
+.up-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.up-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.6;
+  max-width: 460px;
+}
+
+.up-result {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f5faf7;
+  border: 1px solid #dcefe5;
+}
+.up-result-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.up-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--brand);
+  padding: 2px 8px;
+  border-radius: 20px;
+}
+.up-method {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.up-risk {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 20px;
+}
+.up-risk.risk-high { color: var(--danger); background: var(--danger-bg); }
+.up-risk.risk-medium { color: var(--warn); background: var(--warn-bg); }
+.up-risk.risk-low { color: var(--brand); background: var(--brand-light); }
+
+.up-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.up-chip {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: #fff;
+  border: 1px solid #e3ece8;
+  color: var(--text-2);
+}
+.up-chip b { color: var(--text-1); }
+.up-chip.chip-danger {
+  background: var(--danger-bg);
+  border-color: #f6c9c9;
+  color: var(--danger);
+}
+.up-chip.chip-danger b { color: var(--danger); }
+.up-chip.chip-warn {
+  background: var(--warn-bg);
+  border-color: #f3e0b8;
+  color: #a87213;
+}
+.up-chip.chip-warn b { color: #a87213; }
+
+.up-warn {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: #a87213;
+  line-height: 1.5;
+}
+.up-raw {
+  margin-top: 9px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.up-raw summary {
+  cursor: pointer;
+  user-select: none;
+}
+.up-raw pre {
+  margin: 7px 0 0;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #e6eeea;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.6;
+  max-height: 160px;
+  overflow: auto;
+  font-family: inherit;
 }
 
 .form-card { padding-bottom: 22px; }

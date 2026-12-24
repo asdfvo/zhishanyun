@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = ""
     LLM_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     LLM_MODEL: str = "qwen-plus"
+    # 视觉模型：上传体检报告图片时，用这个模型直接看图提取指标
+    # 和 LLM_MODEL 可以不同（比如对话用 qwen-plus，看图用 qwen-vl-plus），同一网关即可
+    LLM_VISION_MODEL: str = "qwen-vl-plus"
     LLM_TIMEOUT: float = 180.0
     LLM_MAX_TOKENS: int = 8192
     LLM_TEMPERATURE: float = 0.7

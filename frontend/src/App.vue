@@ -43,6 +43,12 @@
             <div class="engine-title">{{ llmEnabled ? '大模型已接入' : '规则引擎模式' }}</div>
             <div class="engine-sub">{{ llmEnabled ? store.systemInfo?.llm?.model : '未配置 API Key' }}</div>
           </div>
+          <!-- 左下角设置按钮：打开模型设置弹窗，快速配置 API Key / 模型 -->
+          <el-tooltip content="模型设置" placement="top">
+            <button class="engine-gear" type="button" aria-label="模型设置" @click="openSettings">
+              <el-icon :size="15"><Setting /></el-icon>
+            </button>
+          </el-tooltip>
         </div>
 
         <div class="user-row">
@@ -84,15 +90,119 @@
         </router-view>
       </div>
     </main>
+
+    <!-- ============ 模型设置弹窗 ============ -->
+    <el-dialog
+      v-model="settingsVisible"
+      width="560px"
+      class="settings-dialog"
+      :close-on-click-modal="false"
+      @closed="onSettingsClosed"
+    >
+      <template #header>
+        <div class="sd-head">
+          <div class="sd-head-icon"><el-icon :size="18"><Key /></el-icon></div>
+          <div>
+            <div class="sd-title">模型设置</div>
+            <div class="sd-sub">配置大模型 API Key 与模型，保存后立即生效，无需重启</div>
+          </div>
+        </div>
+      </template>
+
+      <div v-loading="settingsLoading" class="sd-body">
+        <div class="sd-status" :class="{ on: llmEnabled }">
+          <span class="sd-status-dot" />
+          <span v-if="llmEnabled">当前：大模型已接入 · {{ remoteSettings?.llm?.model || store.systemInfo?.llm?.model }}</span>
+          <span v-else>当前：规则引擎模式（未配置 API Key）</span>
+        </div>
+
+        <div class="sd-field">
+          <label class="sd-label">服务商预设</label>
+          <el-select v-model="settingsForm.provider" style="width: 100%" @change="onProviderChange">
+            <el-option v-for="p in PROVIDER_PRESETS" :key="p.key" :label="p.label" :value="p.key" />
+          </el-select>
+        </div>
+
+        <div class="sd-field">
+          <label class="sd-label">API Key</label>
+          <div class="sd-key-row">
+            <el-input
+              v-model="settingsForm.api_key"
+              type="password"
+              show-password
+              autocomplete="new-password"
+              spellcheck="false"
+              :placeholder="hasKey ? `已保存 ${keyMasked}（留空表示不修改）` : '请输入 API Key，如 sk-...'"
+            />
+            <el-button v-if="hasKey" plain type="danger" :loading="savingSettings" @click="clearSavedKey">
+              清除
+            </el-button>
+          </div>
+          <div class="sd-hint">留空保存 = 保持原密钥不变；输入新值保存 = 覆盖原密钥</div>
+        </div>
+
+        <div class="sd-field">
+          <label class="sd-label">Base URL</label>
+          <el-input
+            v-model="settingsForm.base_url"
+            placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+            spellcheck="false"
+          />
+        </div>
+
+        <div class="sd-grid">
+          <div class="sd-field">
+            <label class="sd-label">对话 / 生成模型</label>
+            <el-input v-model="settingsForm.model" placeholder="qwen-plus" spellcheck="false" />
+          </div>
+          <div class="sd-field">
+            <label class="sd-label">视觉模型（图片报告识别）</label>
+            <el-input v-model="settingsForm.vision_model" placeholder="qwen-vl-plus" spellcheck="false" />
+          </div>
+        </div>
+
+        <div class="sd-privacy">
+          <el-icon class="sd-privacy-icon"><Lock /></el-icon>
+          <div>
+            <div class="sd-privacy-title">密钥隐私保护</div>
+            <ul>
+              <li>API Key 只写入服务端 <code>backend/.env</code>，接口只返回掩码（{{ hasKey ? keyMasked : '未配置' }}），绝不回传明文</li>
+              <li>浏览器不存储、不缓存明文密钥，保存后输入框立即清空；<code>.env</code> 已在 <code>.gitignore</code> 中，不会随代码上传</li>
+              <li>上传的体检报告文件只在服务端内存中识别，不保存原文件</li>
+            </ul>
+          </div>
+        </div>
+
+        <div v-if="testResult" class="sd-test" :class="testResult.ok ? 'ok' : 'err'">
+          <el-icon><CircleCheck v-if="testResult.ok" /><Warning v-else /></el-icon>
+          <span>{{ testResult.message }}</span>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="sd-foot">
+          <el-tooltip content="使用已保存的配置发一条最小请求，验证 Key / 地址 / 模型是否可用" placement="top">
+            <el-button :loading="testing" :disabled="!hasKey" @click="testConnection">测试连接</el-button>
+          </el-tooltip>
+          <div class="sd-foot-right">
+            <el-button @click="settingsVisible = false">取消</el-button>
+            <el-button type="primary" :loading="savingSettings" @click="saveSettings">保存并应用</el-button>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
   DataAnalysis, FirstAidKit, Setting, Bowl, ChatDotRound, SwitchButton,
+  Key, Lock, CircleCheck, Warning,
 } from '@element-plus/icons-vue'
+import api from '@/api'
 import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
@@ -137,6 +247,180 @@ const currentDesc = computed(() => {
 function handleLogout() {
   store.logout()
   router.push('/login')
+}
+
+// ============================================================
+// 模型设置弹窗
+// ============================================================
+
+// 常见服务商预设：选一下自动填好 Base URL / 模型，不用自己查文档
+const PROVIDER_PRESETS = [
+  {
+    key: 'dashscope',
+    label: '通义千问（阿里云百炼）',
+    base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    vision_model: 'qwen-vl-plus',
+  },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    base_url: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    vision_model: '',
+  },
+  {
+    key: 'zhipu',
+    label: '智谱 GLM',
+    base_url: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+    vision_model: 'glm-4v-flash',
+  },
+  {
+    key: 'siliconflow',
+    label: '硅基流动',
+    base_url: 'https://api.siliconflow.cn/v1',
+    model: 'Qwen/Qwen2.5-7B-Instruct',
+    vision_model: '',
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI',
+    base_url: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    vision_model: 'gpt-4o-mini',
+  },
+  { key: 'custom', label: '自定义 / 其他兼容接口', base_url: '', model: '', vision_model: '' },
+]
+
+const settingsVisible = ref(false)
+const settingsLoading = ref(false)
+const savingSettings = ref(false)
+const testing = ref(false)
+const testResult = ref<{ ok: boolean; message: string } | null>(null)
+// 服务端返回的设置视图（只有掩码，没有明文 Key）
+const remoteSettings = ref<any>(null)
+
+// 表单里的 api_key 只存在于内存，保存成功后立即清空，不写 localStorage
+const settingsForm = reactive({
+  provider: 'custom',
+  base_url: '',
+  model: '',
+  vision_model: '',
+  api_key: '',
+})
+
+const hasKey = computed(() => !!remoteSettings.value?.llm?.has_key)
+const keyMasked = computed(() => remoteSettings.value?.llm?.key_masked || '')
+
+// 根据已保存的 Base URL 反推服务商预设，识别不出来就落到"自定义"
+function detectProvider(url: string): string {
+  const u = (url || '').toLowerCase()
+  if (!u) return 'custom'
+  const hit = PROVIDER_PRESETS.find(
+    p => p.key !== 'custom' && u.startsWith(p.base_url.toLowerCase().replace(/\/v1$/, '')),
+  )
+  return hit ? hit.key : 'custom'
+}
+
+async function loadSettings() {
+  settingsLoading.value = true
+  try {
+    const data = await api.getSettings()
+    remoteSettings.value = data
+    settingsForm.base_url = data.llm?.base_url || ''
+    settingsForm.model = data.llm?.model || ''
+    settingsForm.vision_model = data.llm?.vision_model || ''
+    settingsForm.provider = detectProvider(settingsForm.base_url)
+  } catch (e: any) {
+    ElMessage.error(e.message || '读取模型设置失败')
+  } finally {
+    settingsLoading.value = false
+  }
+}
+
+async function openSettings() {
+  settingsVisible.value = true
+  testResult.value = null
+  settingsForm.api_key = ''
+  await loadSettings()
+}
+
+function onProviderChange(key: string) {
+  const preset = PROVIDER_PRESETS.find(p => p.key === key)
+  if (!preset || key === 'custom') return
+  settingsForm.base_url = preset.base_url
+  settingsForm.model = preset.model
+  settingsForm.vision_model = preset.vision_model
+  testResult.value = null
+}
+
+async function saveSettings() {
+  if (!settingsForm.base_url.trim()) {
+    ElMessage.warning('请填写 Base URL')
+    return
+  }
+  if (!settingsForm.model.trim()) {
+    ElMessage.warning('请填写对话模型名称')
+    return
+  }
+  savingSettings.value = true
+  try {
+    const payload: any = {
+      base_url: settingsForm.base_url.trim(),
+      model: settingsForm.model.trim(),
+      vision_model: settingsForm.vision_model.trim(),
+    }
+    // 只有用户真的输入了新 Key 才提交；留空表示不改服务端已有密钥
+    if (settingsForm.api_key.trim()) payload.api_key = settingsForm.api_key.trim()
+
+    const data = await api.updateSettings(payload)
+    remoteSettings.value = data
+    // 保存成功后立刻清空输入框，明文不残留在页面上
+    settingsForm.api_key = ''
+    testResult.value = null
+    await store.fetchSystemInfo()
+    ElMessage.success('设置已保存并立即生效')
+  } catch (e: any) {
+    ElMessage.error(e.message || '保存失败')
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+async function clearSavedKey() {
+  savingSettings.value = true
+  try {
+    const data = await api.updateSettings({ clear_key: true })
+    remoteSettings.value = data
+    settingsForm.api_key = ''
+    testResult.value = null
+    await store.fetchSystemInfo()
+    ElMessage.success('已清除 API Key，切换为规则引擎模式')
+  } catch (e: any) {
+    ElMessage.error(e.message || '清除失败')
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+async function testConnection() {
+  testing.value = true
+  testResult.value = null
+  try {
+    const r = await api.testLlm()
+    testResult.value = { ok: !!r.ok, message: r.message || (r.ok ? '连接成功' : '连接失败') }
+  } catch (e: any) {
+    testResult.value = { ok: false, message: e.message || '测试失败' }
+  } finally {
+    testing.value = false
+  }
+}
+
+function onSettingsClosed() {
+  // 关闭弹窗时也清空输入，避免下次打开残留
+  settingsForm.api_key = ''
+  testResult.value = null
 }
 
 onMounted(async () => {
@@ -236,13 +520,36 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 9px 11px;
+  padding: 9px 8px 9px 11px;
   border-radius: 9px;
   background: var(--brand-light);
   margin-bottom: 10px;
 }
 .engine-card.offline {
   background: #f4f6f5;
+}
+.engine-info {
+  flex: 1;
+  min-width: 0;
+}
+/* 左下角设置按钮：克制的小齿轮，hover 才明显 */
+.engine-gear {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background .15s, color .15s, transform .15s;
+}
+.engine-gear:hover {
+  background: rgba(35, 122, 84, .12);
+  color: var(--brand-dark);
+  transform: rotate(30deg);
 }
 .engine-dot {
   width: 7px;
@@ -363,6 +670,157 @@ onMounted(async () => {
 }
 .page-enter-from { opacity: 0; transform: translateY(6px); }
 .page-leave-to { opacity: 0; }
+
+/* ---------------- 模型设置弹窗 ---------------- */
+.sd-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sd-head-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #3fb37f, #237a54);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.sd-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-1);
+  line-height: 1.3;
+}
+.sd-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+.sd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sd-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #f4f6f5;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.sd-status.on {
+  background: var(--brand-light);
+  color: var(--brand-dark);
+  font-weight: 600;
+}
+.sd-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex-shrink: 0;
+}
+.sd-status.on .sd-status-dot {
+  background: var(--brand);
+  animation: soft-pulse 2.4s ease-in-out infinite;
+}
+
+.sd-field { display: flex; flex-direction: column; gap: 6px; }
+.sd-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.sd-hint {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+.sd-key-row {
+  display: flex;
+  gap: 8px;
+}
+.sd-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.sd-privacy {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f5faf7;
+  border: 1px solid #dcefe5;
+}
+.sd-privacy-icon {
+  color: var(--brand-dark);
+  font-size: 16px;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+.sd-privacy-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--brand-dark);
+  margin-bottom: 4px;
+}
+.sd-privacy ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sd-privacy li {
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.sd-privacy code {
+  font-size: 11px;
+  background: #e6f3ec;
+  color: var(--brand-dark);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: Consolas, Monaco, monospace;
+}
+
+.sd-test {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sd-test.ok {
+  background: var(--brand-light);
+  color: var(--brand-dark);
+}
+.sd-test.err {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.sd-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sd-foot-right {
+  display: flex;
+  gap: 8px;
+}
 
 @media (max-width: 1100px) {
   .sidebar { width: 68px; padding: 20px 10px 14px; }

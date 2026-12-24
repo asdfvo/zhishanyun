@@ -566,6 +566,19 @@ LLM_MODEL=qwen-plus
 只要是 **OpenAI 兼容协议**的服务都行：通义千问、DeepSeek、Kimi、智谱、本地 vLLM / Ollama。
 换模型只改这两行，业务代码一行不动 —— 这就是面向协议编程的收益。
 
+**也可以不改文件，直接在页面里配**：登录后点左下角引擎状态卡片右侧的 ⚙ 按钮打开「模型设置」，
+可填 API Key、Base URL、对话模型、视觉模型，支持服务商预设与「测试连接」，保存后写回 `backend/.env` 并立即生效，无需重启。
+
+密钥隐私保护：
+- API Key 只保存在服务端 `backend/.env`（已加入 `.gitignore`，不会随代码上传）；
+- 所有接口只返回 `has_key` 和掩码（如 `sk-••••••••abcd`），明文 Key 永远不出服务端；
+- 浏览器不存储、不缓存明文密钥，保存后输入框立即清空；
+- 测试连接失败时，错误信息里的 Key 也会被替换成掩码。
+
+**体检报告上传识别**：体检报告页支持上传图片 / PDF / Word / TXT（≤10MB），
+本地 RapidOCR（离线）+ PDF 文字层抽取 + 规则正则提取指标，配置了 Key 后还会用大模型兜底补全；
+文件只在服务端内存中处理、不保存原文件，识别后自动入库并复用同一套规则引擎给出分析。
+
 向量检索同理：填 `EMBEDDING_API_KEY` 后走 ChromaDB 语义检索，不填则降级为中文 bigram + 领域词加权的关键词检索。
 
 ---
@@ -577,6 +590,7 @@ LLM_MODEL=qwen-plus
 | POST | `/api/auth/register` | 注册（直接返回 token） |
 | POST | `/api/auth/login` | 登录 |
 | POST | `/api/health/{user_id}` | 录入体检报告 |
+| **POST** | **`/api/health/{user_id}/upload`** | **上传体检报告（图片/PDF/Word/TXT），自动 OCR/解析指标并分析** |
 | GET | `/api/health/{user_id}/analysis` | 健康分析（规则引擎，毫秒级，给控制台用） |
 | POST | `/api/preferences/{user_id}` | 保存口味偏好 |
 | POST | `/api/meal-plans/generate/{user_id}` | 生成食谱（同步）。`?engine=multi\|workflow` 切换编排 |
@@ -588,6 +602,9 @@ LLM_MODEL=qwen-plus
 | GET | `/api/meal-plans/detail/{plan_id}` | 食谱详情（含 `agent_handoffs` 协作链） |
 | POST | `/api/agent/chat/{user_id}` | 与营养师对话（带 RAG） |
 | GET | `/api/system/info` | 系统能力信息（前端据此显示"当前是规则模式"） |
+| **GET** | **`/api/system/settings`** | **读取模型设置（只返回掩码，不返回明文 Key）** |
+| **PUT** | **`/api/system/settings`** | **保存 API Key / Base URL / 模型，写回 .env 并立即生效** |
+| **POST** | **`/api/system/llm/test`** | **用当前配置测试大模型连通性** |
 
 完整文档：http://127.0.0.1:8000/docs
 
