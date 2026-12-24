@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智膳云 · 项目演示</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: radial-gradient(1000px 600px at 80% 10%, rgba(120, 230, 180, .16), transparent 60%),
+                  linear-gradient(160deg, #0c2a20 0%, #103f2e 55%, #14533c 100%);
+      color: #fff;
+      font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 40px 20px 60px;
+    }
+    header { text-align: center; margin-bottom: 26px; }
+    .logo {
+      width: 64px; height: 64px; border-radius: 18px; margin: 0 auto 14px;
+      display: grid; place-items: center; font-size: 34px;
+      background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .2);
+    }
+    h1 { font-size: 30px; letter-spacing: 2px; font-weight: 800; }
+    .sub { margin-top: 8px; font-size: 15px; color: rgba(255, 255, 255, .72); letter-spacing: 1px; }
+    .player {
+      width: min(1040px, 100%);
+      border-radius: 16px; overflow: hidden;
+      background: #000;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+      border: 1px solid rgba(255, 255, 255, .12);
+    }
+    video { display: block; width: 100%; height: auto; outline: none; background: #000; }
+    .meta {
+      width: min(1040px, 100%);
+      margin-top: 18px;
+      display: flex; flex-wrap: wrap; gap: 10px 22px;
+      align-items: center; justify-content: space-between;
+      font-size: 13.5px; color: rgba(255, 255, 255, .66);
+    }
+    .meta a { color: #8fe3bb; text-decoration: none; }
+    .meta a:hover { text-decoration: underline; }
+    .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; justify-content: center; }
+    .tags span {
+      font-size: 13px; padding: 6px 14px; border-radius: 999px;
+      background: rgba(255, 255, 255, .09); border: 1px solid rgba(255, 255, 255, .15);
+      color: rgba(255, 255, 255, .85);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo">🥗</div>
+    <h1>智膳云 · 项目演示</h1>
+    <div class="sub">智能饮食规划助手 · 约 70 秒</div>
+  </header>
+
+  <div class="player">
+    <video controls playsinline preload="metadata" poster="demo_cover.jpg">
+      <source src="demo.mp4" type="video/mp4" />
+      你的浏览器不支持 HTML5 视频播放，请<a href="demo.mp4">下载视频</a>观看。
+    </video>
+  </div>
+
+  <div class="tags">
+    <span>LangGraph 多节点工作流</span>
+    <span>体检报告 OCR 识别</span>
+    <span>7 天食谱自动生成</span>
+    <span>API Key 隐私保护</span>
+  </div>
+
+  <div class="meta">
+    <span>录制内容：登录 → 健康总览 → 上传体检报告识别 → 生成七天食谱 → 食谱详情 / Agent 轨迹 → 模型设置</span>
+    <a href="https://github.com/asdfvo/mvlius" target="_blank" rel="noopener">GitHub 仓库：asdfvo/mvlius →</a>
+  </div>
+</body>
+</html>
