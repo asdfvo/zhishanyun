@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     TOP_K: int = 6                 # 每次检索返回几条知识；越多上下文越全，但越烧 token
     RAG_SCORE_THRESHOLD: float = 0.15  # 相似度低于这个值的检索结果直接丢弃（降噪）
 
-    # ---------- Agent 工作流 ----------
+    # ---------- Agent 协作 ----------
     MAX_PLAN_RETRIES: int = 2      # 食谱校验不通过时最多重来几次（防止无限循环烧钱）
     MAX_CHAT_HISTORY: int = 10     # 多轮对话带上最近几条历史（太多会超上下文窗口）
 

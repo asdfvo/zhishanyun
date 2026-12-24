@@ -1,13 +1,9 @@
 """
 七个 Agent 的实现。
 
-和单流程版本（agent/nodes.py）最本质的区别，只有一句话：
-
-    节点的返回值，从一个「字典」变成了一个「Command」。
-
-字典只能更新数据，下一步去哪由代码里的 add_edge 决定。
-Command 既能更新数据，又能指定下一步去哪 —— 所以「移交」这个动作
-第一次真正落在了 agent 自己手里。
+每个节点的返回值都是一个 Command：既能更新状态，又能指定下一个负责的 agent。
+如果只返回 dict，下一步去哪就得由编译期写死的 add_edge 决定；
+Command 把「移交」这个动作真正交到了 agent 自己手里。
 
 每个 agent 都遵守同一个结构：
     1. 干活（调它手上的工具）
@@ -25,7 +21,7 @@ import time
 from typing import Any
 
 from langgraph.graph import END
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 
 from ...core.config import settings
 from ...core.llm import LLMError, llm_client
@@ -52,7 +48,7 @@ MAX_STEPS = 24
 # ============================================================
 
 def _trace(agent: str, started: float, info: str, **extra) -> list[dict]:
-    """一条执行轨迹。字段和单流程版本保持一致，前端不用改。"""
+    """一条执行轨迹。字段格式与前端约定保持一致，前端不用改。"""
     return [{
         "agent": agent,
         "node": agent,          # 兼容旧前端字段
@@ -625,18 +621,105 @@ async def critic_agent(state: MultiAgentState) -> Command:
     # ---------- 放行 ----------
     if passed or round_no >= MAX_ROUNDS:
         # 改满三版仍不过 → 如实放行并标注，不许假装通过
+        review_record: dict[str, Any] | None = None
+        reviewer = "营养师"
+        review_note = ""
+
+        # 高风险方案：校验通过也不能直接交付，放行权在营养师手里。
+        # interrupt() 会让整张图冻结并把 State 写进 checkpointer，
+        # 等前端拿到 thread_id 提交复核结论后，再用 Command(resume=...) 从这一行续跑。
+        if passed and state.get("risk_level") == "high":
+            days_menu = [
+                {
+                    "day": d.get("day"),
+                    "weekday": d.get("weekday"),
+                    "calories": d.get("total_calories"),
+                    "dishes": [
+                        dish
+                        for m in (d.get("meals") or [])
+                        for dish in (m.get("dishes") or [])
+                    ],
+                }
+                for d in days
+            ]
+            payload = {
+                "title": "高风险食谱待营养师复核",
+                "username": (state.get("user") or {}).get("username"),
+                "risk_level": state.get("risk_level"),
+                "conditions": (analysis or {}).get("conditions") or [],
+                "menu": days_menu,
+                "issues": list(issues),
+                "allergen_hits": detail.get("allergen_hits") or [],
+                "semantic_review": semantic_record,
+                "round": state.get("review_round") or 0,
+            }
+            decision = interrupt(payload)
+            if isinstance(decision, dict):
+                approved_by_reviewer = bool(decision.get("approved"))
+                review_note = str(decision.get("note") or "")
+                reviewer = str(decision.get("reviewer") or "营养师")
+            else:
+                approved_by_reviewer = bool(decision)
+                review_note = ""
+                reviewer = "营养师"
+            review_record = {
+                "approved": approved_by_reviewer,
+                "note": review_note,
+                "reviewer": reviewer,
+                "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            if not approved_by_reviewer:
+                review_round = state.get("review_round") or 0
+                # 驳回：只给一次重做机会，否则「营养师不满意 → 无限重做」又是一条烧钱的路
+                if review_round < 1:
+                    return Command(
+                        update={
+                            "review_decision": review_record,
+                            "review_round": review_round + 1,
+                            "feedback": [f"营养师驳回：{review_note}"] if review_note else ["营养师驳回，请调整后重做"],
+                            "trace": _trace(
+                                "critic", t0, f"{reviewer} 驳回，退回规划师重做",
+                                issue_count=len(issues), approved=False, review_approved=False,
+                            ),
+                            "messages": _say(
+                                "critic",
+                                f"{reviewer} 驳回第 {round_no} 版方案" + (f"：{review_note}" if review_note else "，退回重做"),
+                                "review",
+                            ),
+                            "handoffs": _handoff("critic", "planner", "营养师复核驳回，需要重做", round_no),
+                            "steps": (state.get("steps") or 0) + 1,
+                        },
+                        goto="planner",
+                    )
+                # 驳回且已达重做上限：不假装通过，带问题交付
+                passed = False
+                issues = list(issues) + [f"营养师复核未通过：{review_note}" if review_note else "营养师复核未通过"]
+
         if passed:
             note = "规则+语义双审通过" if semantic_record["ran"] else "校验通过"
         else:
             note = f"改满 {MAX_ROUNDS} 版仍有 {len(issues)} 项未达标，如实放行"
+        if review_record:
+            if review_record["approved"]:
+                note += f"；{reviewer} 已放行"
+            else:
+                note = f"{reviewer} 驳回且已达重做上限，如实标注 {len(issues)} 项问题"
 
         msg = "校验通过，可以交付" if passed else f"改满 {MAX_ROUNDS} 版仍有 {len(issues)} 项未达标，按规则如实交付并标注"
+        if review_record and not review_record["approved"]:
+            msg = f"营养师复核未通过，仍按规则如实交付并标注 {len(issues)} 项问题"
+        elif review_record and review_record["approved"]:
+            msg += f"；{reviewer} 已放行"
         if semantic_record["ran"]:
             msg += f"；语义复核补充 {semantic_record['hard_count']} 项硬问题、{semantic_record['soft_count']} 条建议"
             if semantic_record["rejected_count"]:
                 msg += f"，另挡回 {semantic_record['rejected_count']} 条模型误报"
         elif semantic_record["skipped_reason"]:
             msg += f"；语义复核未执行（{semantic_record['skipped_reason']}）"
+
+        handoff_reason = "校验通过" if passed else "已达修改次数上限，带问题放行"
+        if review_record:
+            handoff_reason = "营养师复核放行" if review_record["approved"] else "营养师驳回且已达上限，带问题交付"
 
         return Command(
             update={
@@ -646,19 +729,17 @@ async def critic_agent(state: MultiAgentState) -> Command:
                 "approved": True,
                 "allergen_hits": detail.get("allergen_hits") or [],
                 "semantic_review": semantic_record,
+                "review_decision": review_record or state.get("review_decision") or {},
                 "trace": _trace(
                     "critic", t0, note,
                     issue_count=len(issues),
                     approved=True,
                     semantic_ran=semantic_record["ran"],
                     semantic_soft=semantic_record["soft_count"],
+                    review_approved=(review_record["approved"] if review_record else None),
                 ),
                 "messages": _say("critic", msg, "review"),
-                "handoffs": _handoff(
-                    "critic", "packager",
-                    "校验通过" if passed else "已达修改次数上限，带问题放行",
-                    round_no,
-                ),
+                "handoffs": _handoff("critic", "packager", handoff_reason, round_no),
                 "steps": (state.get("steps") or 0) + 1,
             },
             goto="packager",
@@ -756,7 +837,7 @@ async def packager_agent(state: MultiAgentState) -> Command:
         "risk_level": state.get("risk_level", "low"),
         "medical_alert": analysis.get("medical_alert"),
         "model_used": state.get("model_used"),
-        # 与单流程版语义一致：一共生成过几版（首版为 1）
+        # 一共生成过几版（首版为 1）
         "retry_count": state.get("round") or 1,
         "rounds": state.get("round", 0),
     }

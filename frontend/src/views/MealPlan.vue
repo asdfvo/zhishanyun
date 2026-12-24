@@ -412,21 +412,16 @@ function formatTime(t: string) {
 }
 
 // 节点 key → 语义类别。
-// 为什么需要这层映射：后端有两套编排（多 Agent 版叫 analyst/researcher，
-// 单流程版叫 analyze_health/retrieve_knowledge），但"这一步产出的是分析结论"
-// 这件事没变。模板只关心语义类别，不用管当前跑的是哪套引擎。
+// 模板只关心「这一步产出的是分析结论 / 检索依据 / 配餐 / 校验 / 汇总」，
+// 用语义类别而不是角色英文名驱动渲染。
 const KEY_KIND: Record<string, string> = {
-  load_profile: 'intake', intake: 'intake',
-  analyze_health: 'analysis', analyst: 'analysis',
-  retrieve_knowledge: 'retrieval', researcher: 'retrieval',
-  safety_guard: 'safety', safety_officer: 'safety',
-  // 单流程版把「生成」拆成了三个节点：发工单 → 并行生成单日 → 归并。
-  // 它们对用户来说都属于"配餐"这一步，所以共用同一个语义类别。
-  plan_meals: 'plan', planner: 'plan',
-  dispatch_days: 'plan', plan_day: 'plan', assemble_days: 'plan',
-  validate_plan: 'validate', critic: 'validate',
-  human_review: 'review',
-  finalize: 'final', packager: 'final',
+  intake: 'intake',
+  analyst: 'analysis',
+  researcher: 'retrieval',
+  safety_officer: 'safety',
+  planner: 'plan',
+  critic: 'validate',
+  packager: 'final',
 }
 
 function resetNodes(nodeMap?: Record<string, string>) {
@@ -498,13 +493,11 @@ async function handleGenerate() {
         nodes[idx].ms = data.ms
         nodes[idx].info = data.info
         nodes[idx].detail = data
-        // 多 Agent 版会带回 handoff：这个角色把活交给了谁、为什么。
-        // 单流程引擎没有这个字段，展示时自然不出现。
+        // 带回 handoff：这个角色把活交给了谁、为什么。
         nodes[idx].handoff = data.handoff || null
       }
-      // 重试会让规划师再次执行。多 Agent 版的措辞是"第 N 版"，
-      // 单流程版是"第 N 次"，两种都认
-      if ((data.node === 'plan_meals' || data.node === 'planner' || data.node === 'dispatch_days') && data.info) {
+      // 重试会让规划师再次执行，措辞是"第 N 版"
+      if (data.node === 'planner' && data.info) {
         const m = data.info.match(/第\s*(\d+)\s*[次版]/)
         if (m) retryTimes.value = Math.max(0, parseInt(m[1]) - 1)
       }

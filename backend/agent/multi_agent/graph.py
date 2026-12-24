@@ -3,20 +3,12 @@
 
 这个文件里最值得看的地方，是**边几乎没有**。
 
-单流程版本（agent/graph.py）里是这样：
-    add_edge(START, "load_profile")
-    add_conditional_edges("analyze_health", route_by_risk, {...})
-    add_conditional_edges("validate_plan", route_after_validate, {...})
-    add_edge("plan_meals", "validate_plan")
-    ...
-    七条边，路径在编译期就定死了。
-
-多 Agent 版本里只有一条：
+整张图只有一条静态边：
     add_edge(START, "intake")
 
 剩下的路怎么走，全部由每个 agent 返回的 Command(goto=...) 决定。
-这就是「工作流」和「多 Agent」的全部分界线 ——
-不是节点数量，不是有没有 LLM，是路径在编译期定死还是在运行时决定。
+这是「工作流」和「多 Agent」的分界线 ——
+不是节点数量，不是有没有 LLM，是路径在编译期写死还是在运行时决定。
 """
 
 from __future__ import annotations
@@ -25,6 +17,7 @@ import uuid
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 
 from ...core.vector_store import vector_store
 from ...knowledge_base.docs import KNOWLEDGE_DOCS
@@ -130,6 +123,66 @@ async def run_multi_agent(
     return result, tid
 
 
+def extract_interrupt(state: dict) -> dict | None:
+    """
+    从运行结果里取出「挂起信息」。
+
+    LangGraph 在 interrupt 时会把 Interrupt 对象塞进返回值的 __interrupt__ 键里，
+    它不是一个异常 —— 图是正常停下的，State 也是完整的，只是「还有一棒没交出去」。
+    """
+    raw = (state or {}).get("__interrupt__")
+    if not raw:
+        return None
+    item = raw[0] if isinstance(raw, (list, tuple)) and raw else raw
+    return {
+        "value": getattr(item, "value", item),
+        "id": getattr(item, "id", None),
+    }
+
+
+def extract_snapshot_interrupt(snap) -> dict | None:
+    """
+    从 checkpointer 快照里取出挂起信息。
+
+    注意：ainvoke 的返回值里 __interrupt__ 在顶层，但 aget_state 的快照
+    把中断放在 snapshot.interrupts / snapshot.tasks[i].interrupts 里，
+    不在 values 里。审批页刷新后要靠这个函数把待审批菜单捞回来。
+    """
+    pending = extract_interrupt(dict(getattr(snap, "values", None) or {}))
+    if pending:
+        return pending
+
+    items = getattr(snap, "interrupts", None) or ()
+    if items:
+        item = items[0] if isinstance(items, (list, tuple)) else items
+        return {"value": getattr(item, "value", item), "id": getattr(item, "id", None)}
+
+    for task in getattr(snap, "tasks", ()) or ():
+        ints = getattr(task, "interrupts", None) or ()
+        if ints:
+            item = ints[0]
+            return {"value": getattr(item, "value", item), "id": getattr(item, "id", None)}
+    return None
+
+
+async def resume_multi_agent(thread_id: str, decision: dict) -> MultiAgentState:
+    """
+    从营养师复核的挂起点继续跑。
+
+    传 Command(resume=...) 而不是新 State：新 State 等于重开一局，
+    resume 是「回到冻结的存档按继续」—— 前面已完成的体检分析、检索、
+    7 天食谱都不重算，只从 critic 里的 interrupt 那一行往下走。
+    """
+    config = {"configurable": {"thread_id": thread_id}}
+    return await multi_agent_graph.ainvoke(Command(resume=decision), config=config)
+
+
+async def get_snapshot(thread_id: str):
+    """读某次运行的存档快照，用于审批页刷新后恢复待审批菜单，以及排查问题。"""
+    config = {"configurable": {"thread_id": thread_id}}
+    return await multi_agent_graph.aget_state(config)
+
+
 async def stream_multi_agent(
     user_id: int,
     plan_name: str = "智能周食谱",
@@ -138,8 +191,9 @@ async def stream_multi_agent(
     """
     流式跑，每完成一个 agent 就 yield 一次：(agent 名, 该 agent 的更新, thread_id)。
 
-    签名和单流程版的 stream_meal_plan 完全一致，所以 API 层可以
-    用同一个函数对接，不用写两套 SSE 逻辑。
+    额外一条：高风险方案在 critic 里触发 interrupt 时，流里会出现
+    `__interrupt__` 这个特殊 key。这里把它规整成 {"value": 待复核内容}
+    原样往上抛，由路由层决定怎么推给前端 —— 编排层不该知道前端长什么样。
     """
     await ensure_knowledge_ready()
     tid = thread_id or new_thread_id(user_id)
@@ -148,5 +202,10 @@ async def stream_multi_agent(
 
     async for chunk in multi_agent_graph.astream(state, config=config, stream_mode="updates"):
         # chunk 形如 {"analyst": {"analysis": {...}, "handoffs": [...], "trace": [...]}}
+        # 或 {"__interrupt__": (Interrupt(...),)} —— 高风险方案等营养师复核
         for agent_name, update in chunk.items():
-            yield agent_name, update, tid
+            if agent_name == "__interrupt__":
+                item = update[0] if isinstance(update, (list, tuple)) and update else update
+                yield "__interrupt__", {"value": getattr(item, "value", item)}, tid
+            else:
+                yield agent_name, update, tid

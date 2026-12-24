@@ -8,8 +8,12 @@
 
 from .graph import (
     AGENT_LABELS,
+    extract_interrupt,
+    extract_snapshot_interrupt,
+    get_snapshot,
     multi_agent_graph,
     new_thread_id,
+    resume_multi_agent,
     run_multi_agent,
     stream_multi_agent,
 )
@@ -20,9 +24,13 @@ __all__ = [
     "AGENT_LABELS",
     "AGENT_ROLES",
     "MultiAgentState",
+    "extract_interrupt",
+    "extract_snapshot_interrupt",
+    "get_snapshot",
     "initial_state",
     "multi_agent_graph",
     "new_thread_id",
+    "resume_multi_agent",
     "run_multi_agent",
     "stream_multi_agent",
 ]

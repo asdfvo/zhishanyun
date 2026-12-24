@@ -233,7 +233,7 @@ export interface StreamHandlers {
   onNode?: (data: any) => void
   onDone?: (data: MealPlanResult) => void
   onError?: (message: string) => void
-  // 高风险食谱会在 human_review 处挂起，后端推这个事件等你审批。
+  // 高风险食谱会在 critic 的复核闸处挂起，后端推这个事件等你审批。
   // 它不是错误，所以单独一个回调，不能混进 onError。
   onInterrupt?: (data: { thread_id: string; review: any }) => void
 }

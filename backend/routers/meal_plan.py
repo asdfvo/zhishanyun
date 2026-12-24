@@ -24,23 +24,18 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from ..agent.graph import (
-    NODE_LABELS,
-    extract_interrupt,
-    get_snapshot,
-    meal_plan_graph,
-    new_thread_id,
-    resume_meal_plan,
-    run_meal_plan,
-    stream_meal_plan,
-)
 from ..agent.multi_agent import (
     AGENT_LABELS,
     AGENT_ROLES,
+    extract_interrupt,
+    extract_snapshot_interrupt,
+    get_snapshot,
     multi_agent_graph,
+    new_thread_id,
+    resume_multi_agent,
+    run_multi_agent,
     stream_multi_agent,
 )
-from ..agent.multi_agent import run_multi_agent as run_multi_agent_flow
 from ..core.database import SessionLocal, get_db
 from ..core.models import MealPlan, User
 from ..core.schemas import MealPlanBrief, MealPlanOut
@@ -48,51 +43,9 @@ from .deps import ok, require_user
 
 router = APIRouter(prefix="/api/meal-plans", tags=["智能食谱"])
 
-# 工作流总节点数（用于算进度百分比）
-TOTAL_STEPS = len(NODE_LABELS)
-
-
-# ============================================================
-# 两套引擎：多 Agent 版本 与 单流程版本
-# ============================================================
-
-def _resolve_engine(name: str) -> dict:
-    """
-    按名字选一套引擎。
-
-    为什么保留两套：多 Agent 版本是主推，但单流程版本不能删 ——
-    它是"同一个业务、两种编排方式"的对照物。面试或技术评审时，
-    能当场把同一份需求跑出两种架构，比嘴上讲区别有说服力得多。
-
-    两套的 State 字段、trace 结构、SSE 事件格式完全一致，
-    所以下面的路由代码不需要写两遍。
-    """
-    if name == "workflow":
-        return {
-            "name": "workflow",
-            "labels": NODE_LABELS,
-            "total": len(NODE_LABELS),
-            "run": run_meal_plan,
-            "stream": stream_meal_plan,
-            "graph": meal_plan_graph,
-            "thread": new_thread_id,
-        }
-    from ..agent.multi_agent import new_thread_id as new_multi_thread_id
-
-    return {
-        "name": "multi",
-        "labels": AGENT_LABELS,
-        "total": len(AGENT_LABELS),
-        "run": run_multi_agent_flow,
-        "stream": stream_multi_agent,
-        "graph": multi_agent_graph,
-        "thread": new_multi_thread_id,
-    }
-
-
 def _save_plan(state: dict, user_id: int, plan_name: str, thread_id: str) -> MealPlan:
     """
-    把工作流的最终 State 落库。
+    把多 Agent 协作的最终 State 落库。
 
     为什么要存 agent_trace 而不只是最终的 7 天食谱：
     这份项目最有价值的调试信息就是"Agent 走了哪几步、重试了几次、哪一步慢"。
@@ -117,9 +70,7 @@ def _save_plan(state: dict, user_id: int, plan_name: str, thread_id: str) -> Mea
                 "nutrition_targets": (state.get("analysis") or {}).get("nutrition_targets", {}),
                 "medical_alert": (state.get("analysis") or {}).get("medical_alert"),
                 "summary": summary,
-                # 多 Agent 版本专有：谁把活交给了谁、因为什么。
-                # 单流程版本这两项是空列表。前端可以据此画"协作链"，
-                # 也可以完全忽略 —— 不影响原有渲染。
+                # 谁把活交给了谁、因为什么。前端据此画「协作链」。
                 "agent_handoffs": state.get("handoffs") or [],
                 "agent_messages": state.get("messages") or [],
                 "rounds": state.get("round"),
@@ -133,9 +84,8 @@ def _save_plan(state: dict, user_id: int, plan_name: str, thread_id: str) -> Mea
                 "review_decision": state.get("review_decision") or {},
             },
             risk_level=state.get("risk_level"),
-            # 字段名叫 retry_count，但语义是「一共生成过几版」（单流程那边也是这个语义：
-            # 首次生成后值为 1）。多 Agent 版本用 round 换算，保持两边一致，
-            # 否则前端"生成 N 次"会显示成 0
+            # 字段名叫 retry_count，但语义是「一共生成过几版」（首次生成后值为 1）。
+            # 多 Agent 用 round 换算，否则前端「生成 N 次」会显示成 0
             retry_count=(
                 state.get("retry_count")
                 if state.get("retry_count") is not None
@@ -164,7 +114,7 @@ def _result_payload(state: dict, plan: MealPlan, engine_name: str, thread_id: st
     组装「生成完成」的统一返回体。
 
     为什么单独抽一个函数：同步接口和人工复核接口的返回格式必须一模一样，
-    否则前端要写两套解析。这种"同一份数据两个出口"的地方最容易慢慢长歪，
+    否则前端要写两份解析。这种"同一份数据两个出口"的地方最容易慢慢长歪，
     抽出来只有一处需要改。
     """
     return {
@@ -192,30 +142,28 @@ def _result_payload(state: dict, plan: MealPlan, engine_name: str, thread_id: st
 async def generate(
     user_id: int,
     plan_name: str = Query(default="智能周食谱"),
-    engine: str = Query(default="multi", description="multi=多Agent编排，workflow=单流程编排"),
     user: User = Depends(require_user),
 ):
     """
-    同步生成：一直等到工作流跑完才返回。
+    同步生成：一直等到多 Agent 协作跑完才返回。
 
     适合：脚本调用、自动化测试、以及前端"我就想要个结果不关心过程"的场景。
     缺点是大模型生成时可能要等 30 秒以上，HTTP 有超时风险，
     所以前端实际用的是下面的 /stream。
     """
-    eng = _resolve_engine(engine)
-    state, thread_id = await eng["run"](user_id, plan_name)
+    state, thread_id = await run_multi_agent(user_id, plan_name)
 
     if state.get("error"):
         return {"code": 500, "message": state["error"], "data": None}
 
-    # 高风险用户会在 human_review 处挂起。这不是错误，是「等人」——
-    # 所以返回 202 语义的 pending 状态，把 thread_id 交给前端，
+    # 高风险方案会在 critic 复核闸挂起。这不是错误，是「等人」——
+    # 所以返回 pending 状态，把 thread_id 交给前端，
     # 前端拿它去调 /review/{thread_id} 把流程推完。
     pending = extract_interrupt(state)
     if pending:
         return ok({
             "status": "pending_review",
-            "engine": eng["name"],
+            "engine": "multi",
             "thread_id": thread_id,
             "review": pending["value"],
             "message": "该用户属于高风险，食谱需营养师复核后才可交付",
@@ -223,14 +171,13 @@ async def generate(
 
     plan = _save_plan(state, user_id, plan_name, thread_id)
 
-    return ok(_result_payload(state, plan, eng["name"], thread_id), "生成完成")
+    return ok(_result_payload(state, plan, "multi", thread_id), "生成完成")
 
 
 @router.get("/stream/{user_id}", summary="生成周食谱（SSE 流式）")
 async def generate_stream(
     user_id: int,
     plan_name: str = Query(default="智能周食谱"),
-    engine: str = Query(default="multi", description="multi=多Agent编排，workflow=单流程编排"),
     db: Session = Depends(get_db),
 ):
     """
@@ -249,27 +196,26 @@ async def generate_stream(
     """
 
     async def event_generator():
-        eng = _resolve_engine(engine)
-        labels = eng["labels"]
-        total = eng["total"]
+        labels = AGENT_LABELS
+        total = len(AGENT_LABELS)
 
         # 先发一条 start，让前端立刻把进度条画出来（而不是等第一次节点完成）
         yield _sse("start", {
-            "engine": eng["name"],
+            "engine": "multi",
             "total": total,
             "nodes": labels,
             "plan_name": plan_name,
         })
 
         step = 0
-        # 多 Agent 版本会重试，节点会被重复执行 —— 用「出现过几个不同的角色」
+        # 重试时角色会被重复执行 —— 用「出现过几个不同的角色」
         # 来算进度，而不是「执行了几次」，否则重试一次进度条就冲到 130%
         seen: set[str] = set()
-        thread_id = eng["thread"](user_id)
+        thread_id = new_thread_id(user_id)
         final_state: dict = {}
 
         try:
-            async for node_name, update, tid in eng["stream"](user_id, plan_name, thread_id):
+            async for node_name, update, tid in stream_multi_agent(user_id, plan_name, thread_id):
                 thread_id = tid
 
                 # 挂起事件：图在这儿冻结了，等人。不算一步进度，也不再往下落库。
@@ -278,7 +224,7 @@ async def generate_stream(
                     yield _sse("interrupt", {
                         "status": "pending_review",
                         "thread_id": thread_id,
-                        "engine": eng["name"],
+                        "engine": "multi",
                         "review": update.get("value") or {},
                         "percent": round(len(seen) / total * 100),
                     })
@@ -320,8 +266,7 @@ async def generate_stream(
 
                 # 把关键中间结果透给前端，让进度展示有内容可看不只是转圈。
                 # 注意不要把所有数据都塞进去 —— 7 天食谱很大，中途传过去没意义还卡带宽
-                # 两套引擎的节点名不同（analyze_health / analyst），这里都认
-                if node_name in ("analyze_health", "analyst"):
+                if node_name == "analyst":
                     analysis = update.get("analysis") or {}
                     payload["abnormal"] = [
                         {"label": f["label"], "desc": f["desc"], "level": f["level"]}
@@ -329,31 +274,23 @@ async def generate_stream(
                         if f.get("level") != "normal"
                     ]
                     payload["risk_level"] = analysis.get("risk_level")
-                elif node_name in ("retrieve_knowledge", "researcher"):
+                elif node_name == "researcher":
                     payload["citations"] = [
                         {"title": c["title"], "category": c["category"]}
                         for c in (update.get("citations") or [])
                     ]
-                elif node_name in ("validate_plan", "critic"):
+                elif node_name == "critic":
                     payload["passed"] = update.get("passed")
                     payload["issues"] = update.get("validation_issues") or []
                     payload["round"] = update.get("round")
-                elif node_name in ("plan_meals", "planner", "dispatch_days", "plan_day", "assemble_days"):
-                    # 扇出/单日/归并三个节点的产出形状不一样，统一从 update 里挑能拿到的
-                    branch = update.get("day_results") or []
-                    payload["model_used"] = (
-                        update.get("model_used")
-                        or (branch[0].get("model") if branch else None)
-                    )
+                elif node_name == "planner":
+                    payload["model_used"] = update.get("model_used")
                     payload["round"] = update.get("round") or update.get("retry_count")
-                    if node_name == "plan_day":
-                        payload["day"] = (branch[0].get("day") if branch else None)
 
                 yield _sse("node", payload)
 
             # 流结束后从 checkpointer 里取最终完整 State
-            config = {"configurable": {"thread_id": thread_id}}
-            snapshot = await eng["graph"].aget_state(config)
+            snapshot = await get_snapshot(thread_id)
             final_state = dict(snapshot.values or {})
 
             if final_state.get("error"):
@@ -367,7 +304,7 @@ async def generate_stream(
             yield _sse("done", {
                 "plan_id": plan.id,
                 "plan_name": plan.plan_name,
-                "engine": eng["name"],
+                "engine": "multi",
                 "days": final_state.get("days"),
                 "shopping_list": final_state.get("shopping_list"),
                 "summary": final_state.get("summary"),
@@ -433,7 +370,7 @@ async def review_get(thread_id: str):
     if not values:
         return {"code": 404, "message": "该任务不存在或已过期", "data": None}
 
-    pending = extract_interrupt(values)
+    pending = extract_snapshot_interrupt(snap)
     if not pending:
         return ok({
             "status": "finished",
@@ -458,7 +395,7 @@ async def review_submit(thread_id: str, body: ReviewDecision):
     的价值 —— 后者要么让用户从头再点一次，要么把整条链路重跑一遍。
 
     复核之后还有两种可能，这里都处理了：
-        放行 → finalize，出报告
+        放行 → packager，出报告
         驳回 → 退回扇出重做；如果重做后仍是高风险，会再次挂起等你审
     """
     snap = await get_snapshot(thread_id)
@@ -469,7 +406,7 @@ async def review_submit(thread_id: str, body: ReviewDecision):
     user_id = values.get("user_id")
     plan_name = values.get("plan_name") or "智能周食谱"
 
-    state = await resume_meal_plan(thread_id, body.model_dump())
+    state = await resume_multi_agent(thread_id, body.model_dump())
 
     if state.get("error"):
         return {"code": 500, "message": state["error"], "data": None}
@@ -484,19 +421,16 @@ async def review_submit(thread_id: str, body: ReviewDecision):
         }, "已驳回并重做，仍需复核")
 
     plan = _save_plan(state, user_id, plan_name, thread_id)
-    return ok(_result_payload(state, plan, "workflow", thread_id), "复核完成")
+    return ok(_result_payload(state, plan, "multi", thread_id), "复核完成")
 
 
 @router.get("/nodes", summary="编排节点定义")
-def node_labels(engine: str = Query(default="multi")):
+def node_labels():
     """
     给前端初始渲染进度条用，避免前端硬编码节点名和中文标签。
-
-    engine=multi 时返回七个 Agent 的中文角色名（档案管理员、体检分析师…），
-    engine=workflow 时返回单流程的节点名（加载用户档案、分析体检指标…）。
+    返回七个 Agent 的中文角色名（档案管理员、体检分析师…）。
     """
-    eng = _resolve_engine(engine)
-    return ok({"engine": eng["name"], "nodes": eng["labels"], "total": eng["total"]})
+    return ok({"engine": "multi", "nodes": AGENT_LABELS, "total": len(AGENT_LABELS)})
 
 
 @router.get("/agents", summary="多 Agent 角色定义")

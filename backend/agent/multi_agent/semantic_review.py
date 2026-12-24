@@ -196,7 +196,7 @@ def _skipped(reason: str, ok: bool = True) -> dict[str, Any]:
     统一的「这一层没跑」返回格式。
 
     字段名必须固定成 skipped_reason，因为前端和落库都按这个名字读。
-    早期版本这里用的是 reason，单流程版直接把整个 dict 存进 state，
+    早期版本这里用的是 reason，直接把整个 dict 存进 state，
     结果详情页显示「未执行」而不是真实原因 —— 一个字段名不一致，
     排查了半天。这类问题不会报错，只会让界面显示得很含糊。
     """

@@ -1,6 +1,6 @@
 # 智膳云 · 智能饮食规划助手
 
-基于 **LangGraph 多节点工作流**的个性化营养食谱生成系统。
+基于 **LangGraph 多 Agent 协作**的个性化营养食谱生成系统。
 读你的体检报告，按临床标准判定异常指标，检索营养学知识库，生成一份七天食谱 —— 并且**自己检查合不合格**，不合格就带着问题重做。
 
 ## 演示视频（约 70 秒）
@@ -31,146 +31,60 @@
 
 ---
 
-## 二、LangGraph 工作流
+## 二、多 Agent 协作架构
 
-### 流程图
+项目只保留**一套编排**：七个角色用 LangGraph 的 `StateGraph` 协作。
+**全图只有一条静态边** `add_edge(START, "intake")`，其余每一步去哪，全部由角色返回的 `Command(goto=...)` 在运行时决定。
+高风险方案在营养质检员处用 `interrupt()` 冻结，等营养师放行/驳回后再用 `Command(resume=...)` 从断点续跑。
+
+### 2.1 协作流程图
 
 ```
                         START
-                          │  ← 全图只有两条静态边，这是其中一条
+                          │  ← 全图唯一的静态边：add_edge(START, "intake")
                           ▼
                   ┌───────────────┐
-                  │ load_profile  │  取用户资料 / 最新体检 / 口味偏好
+                  │  档案管理员    │ intake       加载档案 / 最新体检 / 口味偏好
                   └───────┬───────┘
-                          │ 用户不存在 → END
                           ▼
                   ┌───────────────┐
-                  │ analyze_health│  规则引擎按指南切点判定，算 BMR/TDEE/营养目标
+                  │  体检分析师    │ analyst      规则引擎判指标，算 BMR/TDEE/营养目标
                   └───────┬───────┘
-                          ▼
-                ┌─────────────────┐
-                │retrieve_knowledge│ 按命中的病症多路检索知识库
-                └────────┬────────┘
-                         │
-                ┌────────┴────────┐  节点自己决定，不是条件边
-        risk=high│                 │risk≠high
-                ▼                  │
-        ┌──────────────┐           │  追加禁忌食物 + 置入就医提示
-        │ safety_guard │           │
-        └──────┬───────┘           │
-               └────────┬──────────┘
+             有需干预病症 │              │ 指标全正常：跳过检索
+                          ▼              │
+                ┌─────────────────┐      │
+                │   知识检索员     │ researcher  按病症构造查询，检索营养学知识库
+                └────────┬────────┘      │
+         高风险 │                  │ 普通   │
+                ▼                  │        │
+        ┌──────────────┐           │        │
+        │  安全审查员   │ safety_officer  追加禁忌 + 置入就医提示
+        └──────┬───────┘           │        │
+               └────────┬──────────┴────────┘
                         ▼
                 ┌───────────────┐
-                │ dispatch_days │  只发工单：Command(goto=[Send × 7])
-                └───────┬───────┘
-                        │  7 个分支在同一超步并行
-        ┌───────┬───────┼───────┬───────┐
-        ▼       ▼       ▼       ▼       ▼
-    plan_day plan_day plan_day … … plan_day   生成第 1..7 天
-        └───────┴───────┼───────┴───────┘
-                        ▼  ← 第二条静态边：扇入归并（等齐 7 个才跑一次）
-                ┌───────────────┐
-                │ assemble_days │  按天排序 + 同一天取最新一版
+                │  食谱规划师    │ planner      生成 7 天菜单（可被打回重做）
                 └───────┬───────┘
                         ▼
                 ┌───────────────┐
-                │ validate_plan │  反查热量/蛋白/钠/过敏原/禁忌
-                └───────┬───────┘
-                        │
-      ┌─────────────────┼──────────────────┬─────────────┐
-      │通过+高风险        │通过               │不通过且有余量│次数用尽
-      ▼                 │                  ▼             │
-┌──────────────┐        │            dispatch_days       │
-│ human_review │        │            （再来一轮）         │
-│ interrupt 挂起│        │                              │
-└──────┬───────┘        │                              │
-   放行 │  驳回          │                              │
-       │   └──► dispatch_days                           │
-       └────────┬───────┴──────────────────────────────┘
-                ▼
-        ┌───────────────┐
-        │   finalize    │  聚合购物清单 + 统计
-        └───────┬───────┘
-                ▼
-               END
+        ┌───────┤  营养质检员    │ critic       规则核算 + 语义复核
+        │ 打回   └───────┬───────┘
+        │ (≤3 版)         │ 通过且高风险 → interrupt() 冻结，等营养师复核
+        │                ├──────────────────────────────┐
+        │                │ 通过且非高风险                 ▼
+        │                │                      ┌──────────────────┐
+        │                │                      │ 营养师复核(挂起)  │
+        │                │                      │ 放行 / 驳回       │
+        │                │                      └────────┬─────────┘
+        │                │                     放行 │      │ 驳回(1 次内打回规划师)
+        │                └───────────────────────────┴──────┘
+        │                        ▼
+        │                ┌───────────────┐
+        └────────────────┤  采购汇总员    │ packager → END
+                         └───────────────┘
 ```
 
-### 三处「普通编排做不到」的地方
-
-这张图里没有任何业务条件边，所有走位都写在节点内部（`Command(goto=...)`）。真正让它成为「图」而不是「流水线」的是下面三件事：
-
-**1. `Command` 运行时路由 —— 分支与循环**
-
-```python
-# nodes.py 里的 retrieve_knowledge_node
-goto = "safety_guard" if state.get("risk_level") == "high" else "dispatch_days"
-return Command(update={...}, goto=goto)
-```
-
-校验不通过时同理，节点自己决定回到 `dispatch_days` 重做，最多 `MAX_PLAN_RETRIES`（默认 2）次：
-
-```
-第一次生成 → 校验发现"第2天钠 2734mg 超标"
-           ↓ 问题写进 feedback，重新扇出 7 个分支
-第二次生成（prompt 里带上"上次错在哪" + 上一版用过的菜）
-           ↓ 仍不通过
-第三次生成 → 校验 → 次数用尽，如实标注"1 项未达标"
-```
-
-**为什么必须有次数上限**：无上限的循环会烧光 API 额度；而且如果 prompt 本身有缺陷，重试一百次也是同样的错。三次不成就认账，把问题告诉用户，比假装成功更负责。
-
-**2. `Send` 并行扇出 —— 7 天同时生成**
-
-```python
-# dispatch_days_node：goto 传的是列表，不是一个节点名
-sends = [Send("plan_day", {**base, "day": d}) for d in range(1, 8)]
-return Command(update={"retry_count": attempt}, goto=sends)
-```
-
-串行 7 次生成，总耗时是 7 倍；扇出后 7 个分支在同一个超步里并发跑，总耗时约等于最慢的那一天。
-代价是 7 个分支彼此看不见对方，容易撞菜 —— 所以派单时会带上「上一版已经用过的菜」，用 prompt 把多样性补回来。
-
-**3. `interrupt` 人工闸 —— 高风险食谱不让系统自己放行**
-
-```python
-# human_review_node
-decision = interrupt({"title": "高风险食谱待营养师复核", "menu": ..., "issues": ...})
-```
-
-执行到这里整张图**冻结**：State 连同执行位置一起写进 checkpointer，请求直接结束，不占线程、不烧 token。
-营养师在界面上点「通过 / 驳回」后，`POST /api/meal-plans/review/{thread_id}` 发一条 `Command(resume=...)` 进来，图从这一行继续往下走，前面已完成的体检分析、检索、7 天食谱都不会重算。
-
-这带来一个必须遵守的约束：**`interrupt` 之前的代码在恢复后会重新执行一遍**，所以那一段只能做纯计算，不能写库、不能发外部请求。
-
-### State 的 reducer 设计
-
-`agent/state.py` 里这两行值得单独看：
-
-```python
-trace:       Annotated[list[dict], operator.add]   # 账本：每个节点都要留一条
-day_results: Annotated[list[dict], operator.add]   # 扇出：7 个分支各写一条
-```
-
-`operator.add` 是 reducer —— 它让节点返回的值**累加**进 State，而不是覆盖。
-这是「能回放 Agent 走位」和「并行分支能汇总」的基础，也是初学者最容易忽略的 LangGraph 概念：
-
-- 需要累加的字段（执行轨迹、并行分支结果）→ 加 reducer
-- 需要覆盖的字段（本次校验的问题、七天食谱最终版）→ 不加 reducer，用默认覆盖语义
-
-`day_results` 只加不减，所以重试后同一天会有新旧两条记录；`assemble_days` 按「同一天取 `attempt` 最大的那条」来挑，天然支持多轮重试。
-
----
-
-## 三、多 Agent 协作架构
-
-同一份业务，这个项目做了**两套编排**，可以随时切换，用来对照：
-
-```bash
-GET /api/meal-plans/stream/1?engine=multi      # 多 Agent 协作（默认）
-GET /api/meal-plans/stream/1?engine=workflow   # 单流程编排（上一章那条）
-```
-
-### 3.1 七个角色
+### 2.2 七个角色
 
 | # | Agent | 职责 | 调模型 | 能把活交给 |
 |---|---|---|---|---|
@@ -179,10 +93,10 @@ GET /api/meal-plans/stream/1?engine=workflow   # 单流程编排（上一章那�
 | 3 | 知识检索员 `researcher` | 自己构造查询词检索膳食原则 | ✅ | **安全审查员**（高风险）/ 食谱规划师 |
 | 4 | 安全审查员 `safety_officer` | 高风险追加禁忌与就医提示 | — | 食谱规划师 |
 | 5 | 食谱规划师 `planner` | 出七天菜单 | ✅ | 营养质检员 |
-| 6 | 营养质检员 `critic` | 核算硬指标，主动打回 | ✅ | **食谱规划师**（打回）/ 采购汇总员（放行） |
+| 6 | 营养质检员 `critic` | 核算硬指标、决定打回，并在高风险方案上启动人工复核 | ✅ | **食谱规划师**（打回）/ 营养师复核 / 采购汇总员（放行） |
 | 7 | 采购汇总员 `packager` | 购物清单与统计摘要 | — | 结束 |
 
-角色定义可以通过接口直接取，不用翻代码：
+角色定义可以直接通过接口取，不用翻代码：
 
 ```bash
 GET /api/meal-plans/agents
@@ -190,37 +104,29 @@ GET /api/meal-plans/agents
 
 返回每个角色的 `duty` / `use_llm` / `can_handoff` / `handoff_to`。
 
-### 3.2 工作流和多 Agent 的分界线只有一条
-
-**路径是编译期写死，还是运行时决定。**
-
-单流程版本的图里有两条边，都是结构性的，没有一条承载业务判断：
+### 2.3 唯一的静态边，其余全是运行时移交
 
 ```python
-add_edge(START, "load_profile")      # 入口
-add_edge("plan_day", "assemble_days")  # 扇入归并点：7 个分支 → 1 次汇总
+# backend/agent/multi_agent/graph.py
+builder.add_edge(START, "intake")     # 全图唯一一条静态边
 ```
 
-多 Agent 版本的图里只有一条：
+其余全部由每个 Agent 的返回值决定：
 
 ```python
-add_edge(START, "intake")
-```
-
-其余全部由每个 agent 的返回值决定：
-
-```python
+# 体检分析师：有病症才去查知识，健康人直接配餐
 return Command(
     update={"analysis": analysis, "handoffs": _handoff(...)},
-    goto="researcher" if conditions else "planner",   # ← 下一步由数据决定
+    goto="researcher" if conditions else "planner",
 )
 ```
 
-`Command(goto=...)` 就是「移交」这个动作在代码里的实体。它同时做两件事：更新状态、指定下一个负责的 agent。
+`Command(goto=...)` 就是「移交」这个动作在代码里的实体：它同时做两件事 —— 更新状态、指定下一个负责的 Agent。
+「工作流」和「多 Agent」的分界线只有一条：**路径是编译期写死，还是运行时决定**。
 
-### 3.3 两个真实的自主决策点
+### 2.4 两个真实的自主决策点 + 一道人工闸
 
-不是所有 `goto` 都算自主 —— 如果每次都跳同一个地方，那只是换了写法的 `add_edge`。这套系统里有两处是**真正看数据决定**的：
+不是所有 `goto` 都算自主 —— 如果每次都跳同一个地方，那只是换了写法的 `add_edge`。这套系统里有三处真正看数据决定去向：
 
 **① 分析师决定要不要去查知识**
 
@@ -231,8 +137,6 @@ else:                     # 指标全正常
     goto "planner"        # 跳过检索，查了也是浪费
 ```
 
-单流程版本是固定边 `analyze_health → retrieve_knowledge`，健康人也要走一遍检索。
-
 **② 质检员决定放行还是打回**
 
 ```python
@@ -242,16 +146,28 @@ else:
     goto "planner"        # 打回，带上问题清单
 ```
 
-打回时 `feedback` 会写进 State，规划师下一轮读它 —— 这是一次真实的 agent 间往返。
+打回时 `feedback` 会写进 State，规划师下一轮读它 —— 这是一次真实的 Agent 间往返。
+轮次上限 3 轮、全图步数上限 24 步，两道护栏防止自主移交死循环。
 
-### 3.4 实测：三条路径都验过
+**③ 高风险方案：营养师人工复核（`interrupt` 挂起）**
+
+高风险且校验通过的方案不会自动交付。质检员在这里调用 `interrupt(payload)` 冻结整张图：
+
+- State 连同执行位置一起写进 checkpointer，请求结束，不占线程、不烧 token；
+- 前端收到 `interrupt` 事件后弹出复核框，展示 7 天菜单、异常指标、过敏原命中；
+- 营养师点「通过 / 驳回」后调 `POST /api/meal-plans/review/{thread_id}`，后端发 `Command(resume=decision)` 从 `interrupt` 那一行继续往下跑，前面已完成的体检分析、检索、7 天食谱都不重算；
+- 驳回只给一次重做机会：退回规划师重做一版，再次驳回则带问题如实交付并标注，不假装通过。
+
+这带来一个必须遵守的约束：**`interrupt` 之前的代码在恢复后会重新执行一遍**，所以那一段只做纯计算，不能写库、不能发外部请求。
+
+### 2.5 实测：四条路径都跑过
 
 **正常路径**（高风险用户，一次通过），6 次移交、7 个角色全跑：
 
 ```
-档案管理员  23.4ms → 体检分析师  0.1ms（10 项异常 / BMI 29.4 肥胖）
-→ 知识检索员  86.6ms（6 条依据）→ 安全审查员  0.0ms（追加 3 项禁忌）
-→ 食谱规划师  2.4ms（第 1 版）→ 营养质检员  0.1ms（通过）→ 采购汇总员  0.1ms
+档案管理员 → 体检分析师（10 项异常 / BMI 29.4 肥胖）
+→ 知识检索员（6 条依据）→ 安全审查员（追加 3 项禁忌）
+→ 食谱规划师（第 1 版）→ 营养质检员（通过）→ [高风险: 营养师复核放行] → 采购汇总员
 ```
 
 **打回路径**（故障注入：第 1 版只给 5 天、第 2 版钠翻三倍），10 次移交：
@@ -269,31 +185,56 @@ else:
 最终 passed=False，issues 保留「天数不对：要求 7 天，实际 5 天」
 ```
 
-第三条最重要：**改不好就承认改不好**，不许假装通过。
+**人工复核路径**（高风险用户）：
 
-### 3.5 为什么不全让模型干
+```
+生成到营养质检员 → SSE 推送 interrupt 事件（pending_review + thread_id）
+  ├─ 放行 → Command(resume={approved:true}) → 采购汇总员 → 完成
+  └─ 驳回 → Command(resume={approved:false}) → 规划师重做 → 质检员 → 再复核
+```
+
+第三条和第四条最重要：**改不好就承认改不好，高风险必须有人签字**。
+
+### 2.6 为什么不全让模型干
 
 七个角色里只有四个调模型，另外三个（档案管理员、安全审查员、采购汇总员）是确定性代码。
 
 这不是偷懒，是分工原则：**需要判断的交给模型，需要确定的交给代码。**
 
-- 血压 158/90 算不算高血压？指南写死 140/90，不能让模型"觉得"
-- 高风险用户该追加哪些禁忌？这是安全底线，不能依赖模型"记得"
+- 血压 158/90 算不算高血压？指南写死 140/90，不能让模型“觉得”
+- 高风险用户该追加哪些禁忌？这是安全底线，不能依赖模型“记得”
 - 购物清单每样食材出现几次？这是计数，模型只会数错
 
-反过来，质检员的**问题清单**可以交给模型改写成更具体的修改指令，但**通过没通过**必须由规则算。
+质检员的**问题清单**可以交给模型做语义复核，但**通过没通过**必须由规则算。
 
-### 3.6 代价
+### 2.7 代价
 
 多 Agent 不是免费的：
 
 | 代价 | 具体表现 |
 |---|---|
-| 延迟 | 每个调模型的角色都是一次往返，全链路比单流程多 3 次调用 |
-| 成本 | 同样一份食谱，token 消耗约为单流程的 2–3 倍 |
+| 延迟 | 每个调模型的角色都是一次往返，全链路比单节点串行多 3 次调用 |
+| 成本 | 同样一份食谱，token 消耗约为单 prompt 方案的 2–3 倍 |
 | 可控性 | 路径由运行时决定，出问题时要看轨迹才能还原，不能只读代码 |
 
 所以判据是业务对**错误率**的敏感度：营养建议错一条可能害人，值得多花三倍成本；纯文本润色就不值得。
+
+### State 的 reducer 设计
+
+`backend/agent/multi_agent/state.py` 里这几行值得单独看：
+
+```python
+trace:             Annotated[list[dict], operator.add]   # 账本：每个角色都要留一条
+handoffs:          Annotated[list[dict], operator.add]   # 移交记录：谁把活交给了谁
+messages:          Annotated[list[dict], operator.add]   # 各角色发言记录
+retrieval_queries: Annotated[list[str], operator.add]    # 检索员想过的查询词
+```
+
+`operator.add` 是 reducer —— 它让节点返回的值**累加**进 State，而不是覆盖。
+这是「能回放 Agent 走位」和「重试不丢历史」的基础，也是初学者最容易忽略的 LangGraph 概念：
+
+- 需要累加的字段（执行轨迹、移交记录、发言）→ 加 reducer
+- 需要覆盖的字段（本次校验问题、最新版食谱、passed）→ 不加 reducer，用默认覆盖语义
 
 ---
 
@@ -427,16 +368,13 @@ zhishanyun/
 │   │   ├── rag.py               ← ⑩ 检索编排 + 提示词组装
 │   │   └── mock_engine.py       ← ⑪ 无 API Key 时的规则式降级
 │   ├── agent/
-│   │   ├── state.py             ← ⑫ 共享状态 + reducer（LangGraph 核心概念）
-│   │   ├── nodes.py             ← ⑬ 单流程版的七个节点
-│   │   ├── graph.py             ← ⑭ 单流程版：把节点连成图，两条条件边在这
-│   │   └── multi_agent/         ← ⑮ 多 Agent 版（推荐先看这个）
+│   │   └── multi_agent/         ← ⑫ 多 Agent 协作（项目唯一一套编排）
 │   │       ├── prompts.py           七个角色的职责与边界定义
 │   │       ├── tools.py             每个角色手上的工具
 │   │       ├── agents.py            七个 agent 的实现，Command(goto) 在这
 │   │       ├── semantic_review.py   第二层安全审查：模型语义复核 + 误报挡回
-│   │       ├── state.py             多 Agent 状态（多出 handoffs / round / approved）
-│   │       └── graph.py             图只有一条边：START → intake
+│   │       ├── state.py             共享状态 + reducer + 人工复核字段
+│   │       └── graph.py             全图唯一静态边：START → intake
 │   ├── knowledge_base/
 │   │   ├── docs.py              ← ⑯ RAG 的语料（29 条营养知识）
 │   │   └── foods.py             ← ⑰ 食物营养库（降级引擎用）
@@ -445,7 +383,7 @@ zhishanyun/
 │   │   ├── auth.py                 注册/登录
 │   │   ├── health.py               体检报告
 │   │   ├── preferences.py          口味偏好
-│   │   ├── meal_plan.py            食谱生成（含 SSE 流式 + 双引擎切换）
+│   │   ├── meal_plan.py            食谱生成（含 SSE 流式 + 人工复核断点续跑）
 │   │   └── agent.py                对话
 │   └── main.py                  ← ⑲ 应用入口，最后看
 │
@@ -621,11 +559,11 @@ MILVUS_TOKEN=
 | **POST** | **`/api/health/{user_id}/upload`** | **上传体检报告（图片/PDF/Word/TXT），自动 OCR/解析指标并分析** |
 | GET | `/api/health/{user_id}/analysis` | 健康分析（规则引擎，毫秒级，给控制台用） |
 | POST | `/api/preferences/{user_id}` | 保存口味偏好 |
-| POST | `/api/meal-plans/generate/{user_id}` | 生成食谱（同步）。`?engine=multi\|workflow` 切换编排 |
+| POST | `/api/meal-plans/generate/{user_id}` | 生成食谱（同步，七角色多 Agent 协作） |
 | **GET** | **`/api/meal-plans/stream/{user_id}`** | **生成食谱（SSE 流式，每完成一个 agent 推一条）** |
 | **POST** | **`/api/meal-plans/review/{thread_id}`** | **营养师复核：`{approved, note, reviewer}`，从 interrupt 断点续跑** |
 | GET | `/api/meal-plans/review/{thread_id}` | 取回被冻结的待审批任务（刷新页面后仍能接着审） |
-| GET | `/api/meal-plans/nodes` | 编排节点定义。带 `?engine=` 返回对应那套 |
+| GET | `/api/meal-plans/nodes` | 七个 Agent 的节点定义（中文名与顺序） |
 | GET | `/api/meal-plans/agents` | **七个角色的职责、是否调模型、能移交给谁** |
 | GET | `/api/meal-plans/detail/{plan_id}` | 食谱详情（含 `agent_handoffs` 协作链） |
 | POST | `/api/agent/chat/{user_id}` | 与营养师对话（带 RAG） |

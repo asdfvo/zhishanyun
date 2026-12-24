@@ -33,7 +33,7 @@ def load_user_profile(user_id: int) -> dict[str, Any]:
     """
     取用户基础资料、最新体检、口味偏好。
 
-    返回 dict 而不是 ORM 对象，原因和单流程版本一样：
+    返回 dict 而不是 ORM 对象：
     ORM 对象绑定 session，session 一关，后续 agent 访问属性就抛
     DetachedInstanceError。而且 dict 能进 checkpoint、能序列化给前端。
     """

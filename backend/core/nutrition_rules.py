@@ -424,7 +424,7 @@ def analyze_health(report: dict[str, Any], user: dict[str, Any]) -> dict[str, An
 
 
 # ============================================================
-# 四、食谱校验（LangGraph 里 validate_plan 节点的判据）
+# 四、食谱校验（LangGraph 里 critic 节点的判据）
 # ============================================================
 
 def fill_day_totals(day: dict) -> dict:
@@ -796,7 +796,7 @@ def validate_plan_detailed(
     validate_meal_plan 的加强版，额外返回结构化明细，给质检员和前端用。
 
     为什么不直接改 validate_meal_plan 的返回值：
-    那个函数有两个调用方（单流程版和多 Agent 版），改返回类型会让它们同时炸。
+    那个函数是公开的基础校验接口，改返回类型会让现有调用方同时炸。
     这里做加法不做修改，老调用方保持 tuple 解包不变。
     """
     allergy_list = [a for a in (allergies or []) if a]

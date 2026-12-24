@@ -154,7 +154,7 @@ class MealPlan(Base):
     """
     食谱方案表：一次 Agent 生成的产物。
 
-    除了 7 天食谱本身，这里还存了「工作流运行痕迹」（agent_trace / retry_count / risk_level），
+    除了 7 天食谱本身，这里还存了「Agent 协作运行痕迹」（agent_trace / retry_count / risk_level），
     这是本项目区别于"直接调一次大模型"的关键 —— 出问题时能回看 Agent 到底走了哪几个节点。
     """
 
@@ -179,7 +179,7 @@ class MealPlan(Base):
     # ---- Agent 运行痕迹 ----
     risk_level: Mapped[str | None] = mapped_column(String(20), nullable=True)   # low/medium/high
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
-    # 节点执行轨迹 [{"node":"analyze_health","ms":12,"info":"..."}]
+    # 角色执行轨迹 [{"agent":"analyst","ms":12,"info":"..."}]
     agent_trace: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # 用了几次知识库、引用了哪些知识（可追溯性）
     rag_citations: Mapped[list | None] = mapped_column(JSON, nullable=True)

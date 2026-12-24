@@ -25,6 +25,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .agent.multi_agent import AGENT_LABELS
 from .core.config import settings
 from .core.database import Base, engine, ensure_database_exists
 from .core.vector_store import vector_store
@@ -90,7 +91,7 @@ app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
     description=(
-        "**智膳云** —— 基于 **LangGraph** 多节点工作流的智能饮食规划助手。\n\n"
+        "**智膳云** —— 基于 **LangGraph** 七角色多 Agent 协作的智能饮食规划助手。\n\n"
         "核心能力：体检指标规则判定 → RAG 营养知识检索 → 大模型生成 7 天食谱 "
         "→ 营养指标自动校验 → 不合格自动重试。"
     ),
@@ -149,14 +150,13 @@ async def system_info():
             },
             "retrieval": vector_store.stats(),
             "agent": {
-                "max_retries": settings.MAX_PLAN_RETRIES,
-                "nodes": [
-                    "load_profile", "analyze_health", "retrieve_knowledge",
-                    "safety_guard", "dispatch_days", "plan_day", "assemble_days",
-                    "validate_plan", "human_review", "finalize",
-                ],
-                "static_edges": 2,
-                "human_in_the_loop": True,
+                "architecture": "multi_agent",
+                "nodes": list(AGENT_LABELS.keys()),
+                "node_labels": AGENT_LABELS,
+                "static_edges": 1,          # 全图只有 START → intake 一条静态边
+                "max_rounds": 3,
+                "max_retries": 2,
+                "human_in_the_loop": True,   # 高风险方案在 critic 里 interrupt 等营养师复核
             },
         },
     }

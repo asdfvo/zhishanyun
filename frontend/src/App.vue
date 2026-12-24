@@ -213,7 +213,7 @@ const navItems = [
   { path: '/dashboard', label: '健康总览', icon: DataAnalysis, desc: '体检指标解读与饮食目标' },
   { path: '/health', label: '体检报告', icon: FirstAidKit, desc: '录入与查看历史体检数据' },
   { path: '/preferences', label: '口味偏好', icon: Setting, desc: '口味、忌口、过敏原与烹饪条件' },
-  { path: '/meal-plan', label: '智能食谱', icon: Bowl, desc: 'LangGraph 多节点工作流生成周食谱' },
+  { path: '/meal-plan', label: '智能食谱', icon: Bowl, desc: '七角色多 Agent 协作生成周食谱' },
   { path: '/chat', label: 'AI 咨询', icon: ChatDotRound, desc: '与营养师对话，答案有据可查' },
 ]
 

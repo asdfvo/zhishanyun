@@ -184,7 +184,7 @@ class NutritionVectorStore:
 
     对外只暴露三个方法：ensure_indexed / search / stats。
     为什么要包一层而不是在业务代码里直接调 pymilvus：
-    业务层（rag.py / nodes.py）只关心"给我相关知识点"，不关心底层是 Milvus 还是别的；
+    业务层（rag.py / agents.py）只关心"给我相关知识点"，不关心底层是 Milvus 还是别的；
     将来换 Qdrant / pgvector 只动这个文件，Agent 流程一行不用改。
     """
 

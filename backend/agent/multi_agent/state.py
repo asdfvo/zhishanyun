@@ -1,7 +1,7 @@
 """
 多 Agent 版本的共享状态。
 
-和单流程版本（agent/state.py）的区别只有两类字段：
+状态字段分两类（这两类也是多 Agent 协作相对普通工作流多出来的信息）：
 
 【一】agent 之间的「对话记录」
     handoffs      谁把活交给了谁、为什么交 —— 这是多 Agent 的证据
@@ -69,6 +69,10 @@ class MultiAgentState(TypedDict, total=False):
     round: int                                   # 第几版方案
     approved: bool                               # critic 是否放行
     steps: int                                   # 全图步数保护
+    # ============ 营养师人工复核（高风险方案）============
+    # 高风险且校验通过的方案，在 critic 里用 interrupt() 冻结等营养师放行/驳回
+    review_decision: dict[str, Any]              # 复核结论（approved/note/reviewer/at）
+    review_round: int                            # 营养师驳回了几次（最多重做 1 次）
     handoffs: Annotated[list[dict], operator.add]     # 移交记录（累加）
     messages: Annotated[list[dict], operator.add]     # agent 发言记录（累加）
 
@@ -96,4 +100,6 @@ def initial_state(user_id: int, plan_name: str = "智能周食谱") -> MultiAgen
         "validation_issues": [],
         "feedback": [],
         "approved": False,
+        "review_decision": {},
+        "review_round": 0,
     }

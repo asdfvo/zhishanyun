@@ -318,7 +318,7 @@ const riskFlags = computed(() =>
   (plan.value?.health_analysis?.risk_flags || []).filter((f: any) => f.level !== 'normal'),
 )
 
-// 多 Agent 版专有：角色之间的移交记录。单流程版这里是空数组，整块不渲染
+// 角色之间的移交记录：谁把活交给了谁、为什么
 const handoffs = computed<any[]>(() => plan.value?.health_analysis?.agent_handoffs || [])
 const rounds = computed<number>(() => plan.value?.health_analysis?.rounds || 0)
 
@@ -364,19 +364,6 @@ function riskText(lv: string) {
 
 function nodeLabel(node: string) {
   const m: Record<string, string> = {
-    // 单流程版节点名
-    load_profile: '加载用户档案',
-    analyze_health: '分析体检指标',
-    retrieve_knowledge: '检索营养知识库',
-    safety_guard: '高风险安全校验',
-    dispatch_days: '拆分工单（7 路并行）',
-    plan_day: '生成单日食谱',
-    assemble_days: '归并 7 天食谱',
-    plan_meals: '生成 7 天食谱',
-    validate_plan: '营养指标校验',
-    human_review: '营养师复核',
-    finalize: '汇总购物清单',
-    // 多 Agent 版角色名
     intake: '档案管理员',
     analyst: '体检分析师',
     researcher: '知识检索员',
