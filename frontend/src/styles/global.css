@@ -1,0 +1,169 @@
+/* ============================================================
+   全局样式与设计变量
+
+   为什么所有颜色都定义成 CSS 变量而不是写死十六进制：
+   将来要换主题（比如做深色模式），只改变量就行，不用满项目搜 #2f9e6e。
+   这也是 Element Plus 官方推荐的定制方式 —— 它自己的主色也是 CSS 变量。
+   ============================================================ */
+
+:root {
+  /* 主色：偏冷的墨绿。健康类产品用绿色是共识，但纯绿太扎眼，
+     压低饱和度和明度后更像"专业的医疗感"而不是"小清新" */
+  --brand: #2f9e6e;
+  --brand-dark: #237a54;
+  --brand-light: #e8f6ef;
+  --brand-border: #c5e7d6;
+
+  /* 语义色。注意：这是健康数据展示，涨/跌的行业惯例（红涨绿跌）在这里不适用，
+     这里用红=危险/异常、绿=正常，符合医疗场景的直觉 */
+  --danger: #e05252;
+  --danger-bg: #fdeeee;
+  --warn: #e39a24;
+  --warn-bg: #fdf5e6;
+  --info: #4a86c8;
+  --info-bg: #eef4fb;
+
+  /* 中性色 */
+  --text-1: #1c2b26;      /* 主文字 */
+  --text-2: #4a5c55;      /* 次要文字 */
+  --text-3: #8a9a93;      /* 辅助说明 */
+  --line: #e6ecea;        /* 分割线 */
+  --bg: #f5f8f7;          /* 页面底色，比纯白柔一点，卡片才有层次 */
+  --card: #ffffff;
+
+  --radius: 14px;
+  --radius-sm: 8px;
+  --shadow: 0 1px 2px rgba(28, 43, 38, .04), 0 8px 24px -12px rgba(28, 43, 38, .12);
+  --shadow-hover: 0 2px 4px rgba(28, 43, 38, .05), 0 14px 32px -14px rgba(28, 43, 38, .18);
+}
+
+/* 覆盖 Element Plus 的主色，让它的按钮、选中态跟我们的品牌色一致 */
+:root {
+  --el-color-primary: #2f9e6e;
+  --el-color-primary-light-3: #62b992;
+  --el-color-primary-light-5: #8ecdb0;
+  --el-color-primary-light-7: #b9e0cd;
+  --el-color-primary-light-8: #d4ecdf;
+  --el-color-primary-light-9: #e8f6ef;
+  --el-color-primary-dark-2: #237a54;
+  --el-border-radius-base: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--text-1);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 数字统一用等宽表格数字，列表对齐时不会跳 */
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* ---------- 通用卡片 ---------- */
+.card {
+  background: var(--card);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.card-pad {
+  padding: 20px 22px;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-1);
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.card-title .sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+/* ---------- 风险等级徽标 ---------- */
+.risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.risk-high   { color: var(--danger); background: var(--danger-bg); }
+.risk-medium { color: var(--warn);   background: var(--warn-bg); }
+.risk-low    { color: var(--brand);  background: var(--brand-light); }
+
+/* ---------- 指标小卡 ---------- */
+.metric {
+  padding: 16px 18px;
+  border-radius: var(--radius-sm);
+  background: #fbfdfc;
+  border: 1px solid var(--line);
+}
+.metric-label {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-bottom: 6px;
+}
+.metric-value {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -.5px;
+}
+.metric-unit {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-3);
+  margin-left: 3px;
+}
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb {
+  background: #d3ddd8;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover { background: #bcc9c3; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 页面出场动画 ---------- */
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fade-up {
+  animation: fade-up .35s cubic-bezier(.22,.61,.36,1) both;
+}
+
+/* 慢慢浮现，用于进度条等需要"呼吸感"的元素 */
+@keyframes soft-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: .55; }
+}
