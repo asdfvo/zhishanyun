@@ -5,9 +5,9 @@
 
 ## 演示视频（约 70 秒）
 
-[![点击观看演示视频](docs/demo_cover.jpg)](https://asdfvo.github.io/mvlius/)
+[![点击观看演示视频](docs/demo_cover.jpg)](https://asdfvo.github.io/zhishanyun/)
 
-▶ **在线播放**：https://asdfvo.github.io/mvlius/
+▶ **在线播放**：https://asdfvo.github.io/zhishanyun/
 
 > 录制内容：登录 → 健康总览 → 上传体检报告自动 OCR 识别 → LangGraph 生成七天食谱 → 食谱详情 / 购物清单 / Agent 轨迹 → 左下角模型设置与 API Key 隐私保护。
 > 视频文件：[`docs/demo.mp4`](docs/demo.mp4)（1280×800，H.264 MP4，3.9 MB，可直接下载）
